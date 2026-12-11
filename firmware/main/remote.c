@@ -558,17 +558,6 @@ static esp_err_t screenshot_get(httpd_req_t *req)
 	return err;
 }
 
-static esp_err_t tap_post(httpd_req_t *req)
-{
-	int x = query_int(req, "x", -1, NULL, 0), y = query_int(req, "y", -1, NULL, 0);
-	if (x < 0 || y < 0) {
-		httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "need ?x=&y=");
-		return ESP_FAIL;
-	}
-	ui_tap(x, y);
-	return send_text(req, "ok\n");
-}
-
 static esp_err_t scroll_post(httpd_req_t *req)
 {
 	int dy = query_int(req, "dy", 0, NULL, 0);
@@ -681,7 +670,6 @@ esp_err_t remote_start(void)
 		{.uri = "/status.json", .method = HTTP_GET, .handler = status_json_get},
 		{.uri = "/camera.jpg", .method = HTTP_GET, .handler = camera_jpg_get},
 		{.uri = "/camera.mjpg", .method = HTTP_GET, .handler = camera_mjpg_get},
-		{.uri = "/tap", .method = HTTP_POST, .handler = tap_post},
 		{.uri = "/scroll", .method = HTTP_POST, .handler = scroll_post},
 		{.uri = "/rotate", .method = HTTP_POST, .handler = rotate_post},
 		{.uri = "/ota", .method = HTTP_POST, .handler = ota_post},
@@ -691,6 +679,6 @@ esp_err_t remote_start(void)
 	for (size_t i = 0; i < sizeof uris / sizeof uris[0]; i++) {
 		httpd_register_uri_handler(server, &uris[i]);
 	}
-	ESP_LOGI(TAG, "web server on port 80 (/, /log, /screenshot, /tap, /scroll, /rotate, /ota, /sd)");
+	ESP_LOGI(TAG, "web server on port 80 (/, /log, /screenshot, /camera, /scroll, /rotate, /ota, /sd)");
 	return ESP_OK;
 }

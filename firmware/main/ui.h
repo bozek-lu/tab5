@@ -16,7 +16,6 @@ void ui_init(lv_display_t *disp, homepi_docs_t *docs);
 void ui_refresh(void);
 
 /* Remote control (thread-safe: they only queue work for the LVGL timer) */
-void ui_tap(int x, int y);
 void ui_scroll_to(int y);
 /* Scroll by dy pixels (positive = further down), e.g. from a mouse wheel on the web page */
 void ui_scroll_by(int dy);

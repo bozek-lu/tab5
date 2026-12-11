@@ -370,23 +370,31 @@ static void day_title(const cJSON *day, char *out, size_t size)
 
 /* ======================= tiles ======================= */
 
+/* Portrait header is too narrow for everything: no title or "updated", shorter pill texts */
+static bool s_compact_header;
+
 static void build_header(int W)
 {
+	s_compact_header = W < lv_display_get_vertical_resolution(s_disp);
 	lv_obj_t *hdr = box(lv_screen_active(), 0, 0, W, HEADER_H, C_PANEL, 0);
 	lv_obj_set_style_border_color(hdr, C_LINE, 0);
 	lv_obj_set_style_border_width(hdr, 1, 0);
 	lv_obj_set_style_border_side(hdr, LV_BORDER_SIDE_BOTTOM, 0);
 	lv_obj_t *left = row(hdr, 14);
 	lv_obj_align(left, LV_ALIGN_LEFT_MID, MARGIN, 0);
-	text(left, font_22, C_TEXT, 0, 0, "homepi");
+	if (!s_compact_header) {
+		text(left, font_22, C_TEXT, 0, 0, "homepi");
+	}
 	ui.containers = pill(left, 40, &ui.containers_dot, DET_PI);
 	ui.updated = text(left, font_15, C_MUTED, 0, 0, "");
+	if (s_compact_header) {
+		lv_obj_add_flag(ui.updated, LV_OBJ_FLAG_HIDDEN);
+	}
 	lv_obj_t *right = row(hdr, 10);
 	lv_obj_align(right, LV_ALIGN_RIGHT_MID, -MARGIN, 0);
-	/* shown only while the camera is locked; tap it to unlock or keep it locked */
+	/* camera lock state, always shown: tap it to lock or unlock (only here, on the Tab5) */
 	ui.cam = pill(right, 40, &ui.cam_dot, DET_CAMERA);
-	lv_label_set_text(ui.cam, "Camera locked");
-	lv_obj_add_flag(lv_obj_get_parent(ui.cam), LV_OBJ_FLAG_HIDDEN);
+	lv_label_set_text(ui.cam, "");
 	ui.batt = pill(right, 40, &ui.batt_dot, DET_DEVICE);
 	ui.wifi = pill(right, 40, &ui.wifi_dot, DET_DEVICE);
 	ui.pi = pill(right, 40, &ui.pi_dot, DET_SOURCES);
@@ -394,8 +402,8 @@ static void build_header(int W)
 	 * across the full header height (the rows must be that tall too, or LVGL never looks inside). */
 	lv_obj_set_height(left, HEADER_H);
 	lv_obj_set_height(right, HEADER_H);
-	lv_obj_t *hp[] = {ui.containers, ui.batt, ui.wifi, ui.pi};
-	for (size_t i = 0; i < 4; i++) {
+	lv_obj_t *hp[] = {ui.containers, ui.cam, ui.batt, ui.wifi, ui.pi};
+	for (size_t i = 0; i < 5; i++) {
 		lv_obj_set_ext_click_area(lv_obj_get_parent(hp[i]), 12);
 	}
 }
@@ -596,7 +604,8 @@ static void fill_diet(void)
 static lv_indev_t *s_touch_indev;
 static lv_obj_t *s_cam_warn, *s_cam_who;
 
-/* The camera switch only obeys a finger on the Tab5: /tap (remote) presses come from another input */
+/* The camera lock only obeys the Tab5's own touch screen (there is no remote tapping; this guards
+ * against any other input device that might be added later) */
 static bool real_touch(lv_event_t *e)
 {
 	lv_indev_t *i = lv_event_get_indev(e);
@@ -606,7 +615,7 @@ static bool real_touch(lv_event_t *e)
 	if (s_touch_indev && i == s_touch_indev) {
 		return true;
 	}
-	ESP_LOGW(TAG, "camera switch: ignored a remote tap");
+	ESP_LOGW(TAG, "camera lock: ignored a press that was not a touch");
 	return false;
 }
 
@@ -1115,7 +1124,7 @@ static void detail_camera(void)
 	d_text(locked ? "The camera is locked: nobody can watch through it, from home or through Tailscale. "
 	                "The tab5.local page says it is locked."
 	              : "The camera is unlocked: it can be watched from home (tab5.local) and through Tailscale "
-	                "(homepi). While anyone watches, this screen turns red, with a button to lock it.",
+	                "(homepi). Lock it now to keep it off; while anyone watches, this screen turns red.",
 	       C_TEXT);
 	d_text("Only this screen can lock or unlock it.", C_MUTED);
 	lv_obj_t *r = lv_obj_create(s_body);
@@ -1358,7 +1367,15 @@ static void refresh_tiles(void)
 	char buf[200];
 	const cJSON *s = doc(SRC_STATUS);
 	if (s) {
-		set(ui.containers, jstr(s, "containers"));
+		/* "13/13 running"; portrait keeps just "13/13" */
+		snprintf(buf, sizeof buf, "%s", jstr(s, "containers"));
+		if (s_compact_header) {
+			char *sp = strchr(buf, ' ');
+			if (sp) {
+				*sp = 0;
+			}
+		}
+		set(ui.containers, buf);
 		set_dot(ui.containers_dot, cJSON_GetArraySize(cJSON_GetObjectItem(s, "stopped")) > 0 ? C_BAD : C_OK);
 		snprintf(buf, sizeof buf, "updated %s", jstr(s, "updated"));
 		set(ui.updated, buf);
@@ -1569,17 +1586,23 @@ static void tick(lv_timer_t *t)
 		}
 	}
 
-	set_dot(ui.cam_dot, C_MUTED);
-	if (camera_blocked()) {
-		lv_obj_remove_flag(lv_obj_get_parent(ui.cam), LV_OBJ_FLAG_HIDDEN);
-	} else {
-		lv_obj_add_flag(lv_obj_get_parent(ui.cam), LV_OBJ_FLAG_HIDDEN);
+	bool cam_locked = camera_blocked();
+	set_dot(ui.cam_dot, cam_locked ? C_OK : C_WARN);
+	const char *cam_text = cam_locked ? "Camera locked" : "Camera unlocked";
+	if (strcmp(lv_label_get_text(ui.cam), cam_text) != 0) {
+		lv_label_set_text(ui.cam, cam_text);
 	}
 	cam_warning_update();
 
 	batt_info_t bi = battery_info();
 	char bt[64];
 	battery_text(&bi, bt, sizeof bt);
+	if (s_compact_header) {
+		char *dot = strstr(bt, " · "); /* portrait: "76%" instead of "76% · 3 h 10 min" */
+		if (dot) {
+			*dot = 0;
+		}
+	}
 	lv_label_set_text(ui.batt, bt);
 	set_dot(ui.batt_dot, bi.state == BATT_CHARGING || bi.state == BATT_FULL ? C_OK
 	                     : bi.state == BATT_DISCHARGING ? (bi.percent < 20 ? C_BAD : bi.percent < 40 ? C_WARN : C_OK)
@@ -1620,38 +1643,7 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
 	last = data->state;
 }
 
-/* Simulated taps from /tap */
-static volatile int s_tap_x, s_tap_y, s_tap_reads;
-
-static void vtap_read(lv_indev_t *indev, lv_indev_data_t *data)
-{
-	/* /tap gives screen coordinates as shown; LVGL expects panel coordinates and rotates them */
-	const int pw = BSP_LCD_H_RES, ph = BSP_LCD_V_RES; /* 720 x 1280 */
-	int x = s_tap_x, y = s_tap_y;
-	switch (s_rot) {
-	case 90: data->point.x = y; data->point.y = ph - 1 - x; break;
-	case 180: data->point.x = pw - 1 - x; data->point.y = ph - 1 - y; break;
-	case 270: data->point.x = pw - 1 - y; data->point.y = x; break;
-	default: data->point.x = x; data->point.y = y;
-	}
-	if (s_tap_reads > 0) {
-		data->state = LV_INDEV_STATE_PRESSED;
-		if (s_tap_reads == 3) {
-			ESP_LOGI(TAG, "simulated tap at %d,%d", s_tap_x, s_tap_y);
-		}
-		s_tap_reads--;
-	} else {
-		data->state = LV_INDEV_STATE_RELEASED;
-	}
-}
-
-void ui_tap(int x, int y)
-{
-	s_tap_x = x;
-	s_tap_y = y;
-	s_tap_reads = 3;
-}
-
+/* What the screen shows, for screenshots: the red camera warning while it covers the screen */
 lv_obj_t *ui_shown_object(void)
 {
 	if (s_cam_warn && !lv_obj_has_flag(s_cam_warn, LV_OBJ_FLAG_HIDDEN)) {
@@ -1696,10 +1688,6 @@ void ui_init(lv_display_t *disp, homepi_docs_t *docs)
 		s_touch_read = lv_indev_get_read_cb(touch);
 		lv_indev_set_read_cb(touch, touch_read);
 	}
-	lv_indev_t *vtap = lv_indev_create();
-	lv_indev_set_type(vtap, LV_INDEV_TYPE_POINTER);
-	lv_indev_set_read_cb(vtap, vtap_read);
-	lv_indev_set_display(vtap, disp);
 
 	apply_rotation(s_rot);
 	cam_warning_build();

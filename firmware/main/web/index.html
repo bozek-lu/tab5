@@ -10,7 +10,7 @@
   h1 { margin: 0 0 12px; font-size: 20px; font-weight: 600; }
   .wrap { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; }
   .screen { max-width: 100%; }
-  #shot { display: block; max-width: 100%; border: 1px solid #2a2f3a; border-radius: 10px; cursor: crosshair; image-rendering: auto; }
+  #shot { display: block; max-width: 100%; border: 1px solid #2a2f3a; border-radius: 10px; cursor: ns-resize; image-rendering: auto; }
   .hint { color: #8a91a0; font-size: 13px; margin: 6px 0 0; }
   .side { flex: 1 1 280px; min-width: 260px; }
   pre { margin: 0 0 14px; padding: 12px; background: #171a21; border: 1px solid #2a2f3a; border-radius: 10px; white-space: pre-wrap; font: 13px/1.5 ui-monospace, monospace; }
@@ -28,7 +28,7 @@
 <div class="wrap">
   <div class="screen">
     <img id="shot" alt="Tab5 screen">
-    <p class="hint" id="hint">Click to tap the real screen there; scroll with the wheel or by dragging.</p>
+    <p class="hint" id="hint">View only: the Tab5 cannot be operated from here. Scroll with the wheel or by dragging.</p>
   </div>
   <div class="side">
     <pre id="info">loading…</pre>
@@ -47,13 +47,6 @@
       <button data-scroll="0">Top</button>
       <button data-scroll="600">Middle</button>
       <button data-scroll="5000">Bottom</button>
-    </div>
-    <div class="row"><span class="label">Rotate</span>
-      <button data-rot="auto">Auto</button>
-      <button data-rot="90">90°</button>
-      <button data-rot="270">270°</button>
-      <button data-rot="0">0°</button>
-      <button data-rot="180">180°</button>
     </div>
     <div class="row"><span class="label">Files</span>
       <a class="btn" href="log" target="_blank">Log</a>
@@ -153,7 +146,7 @@ function showScreen() {
   shot.onerror = null;
   shot.src = ''; /* closes the camera stream */
   shot.style.transform = '';
-  hint.textContent = 'Click to tap the real screen there; scroll with the wheel or by dragging.';
+  hint.textContent = 'View only: the Tab5 cannot be operated from here. Scroll with the wheel or by dragging.';
   refresh();
 }
 
@@ -189,17 +182,8 @@ shot.addEventListener('pointerup', (e) => {
 shot.style.touchAction = 'none';
 shot.draggable = false;
 
-shot.addEventListener('click', (e) => {
-  if (dragged) { dragged = false; return; }
-  if (mode !== 'screen' || !shot.naturalWidth) return;
-  const k = shot.naturalWidth / shot.clientWidth;
-  const x = Math.round(e.offsetX * k), y = Math.round(e.offsetY * k);
-  post(`tap?x=${x}&y=${y}`, `tap ${x},${y}`);
-});
 document.querySelectorAll('[data-scroll]').forEach(b =>
   b.addEventListener('click', () => post('scroll?y=' + b.dataset.scroll, 'scroll')));
-document.querySelectorAll('[data-rot]').forEach(b =>
-  b.addEventListener('click', () => post('rotate?deg=' + b.dataset.rot, 'rotate ' + b.dataset.rot)));
 document.querySelector('[data-act=shot]').addEventListener('click', refresh);
 /* live view: a new picture about once a second while the page is visible */
 setInterval(() => { if (document.getElementById('auto').checked && !document.hidden) refresh(); }, 1000);

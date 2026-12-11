@@ -3,7 +3,7 @@
  *   GET  /            device info (version, uptime, memory, Wi-Fi, rotation)
  *   GET  /log         recent log lines
  *   GET  /screenshot  the screen as a BMP (half size; ?full=1 for 1280x720)
- *   POST /tap?x=&y=   simulated tap (screen coordinates as shown)
+ *   (view-only: nothing remote can press anything on the screen)
  *   POST /scroll?y=   scroll the dashboard to a position (?dy= scrolls by, also inside an open panel)
  *   POST /rotate?deg= 0, 90, 180, 270 or auto (follow the motion sensor)
  *   GET  /sd/...      files on the microSD card (folders list name<TAB>size)

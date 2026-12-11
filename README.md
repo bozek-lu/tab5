@@ -52,13 +52,12 @@ changes. It runs a small web server on port 80 (LAN only):
 
 | | |
 |---|---|
-| `GET /` | in a browser: control page with a live view (click to tap, wheel or drag to scroll) and the live camera; otherwise text: version, uptime, memory, Wi-Fi, rotation, battery, SD |
+| `GET /` | in a browser: a view-only page with the live screen (wheel or drag scrolls it) and the live camera; otherwise text: version, uptime, memory, Wi-Fi, rotation, battery, SD |
 | `GET /status.json` | the same as JSON (homepi reads it for its Tab5 tile) |
 | `GET /screenshot.jpg` | the screen as JPEG from the P4's hardware encoder (`?q=` quality) |
 | `GET /log` | recent log lines |
 | `GET /screenshot` | the screen as BMP (half size; `?full=1` for full) |
 | `POST /sd/format` | format an unreadable SD card as FAT32 on the next boot (`X-Token`) |
-| `POST /tap?x=&y=` | simulated tap in screen coordinates |
 | `POST /scroll?y=` | scroll the dashboard to a position; `?dy=` scrolls by that much (the open details panel, else the dashboard) |
 | `POST /rotate?deg=` | `0`, `90`, `180`, `270` or `auto` |
 | `GET /sd/...` | files on the microSD card (FAT32; exFAT is not supported); a folder lists `name<TAB>size` |
@@ -74,9 +73,9 @@ links straight to `tab5.local`). No key: only the LAN and the tailnet reach it.
 
 - While anyone watches, the Tab5 screen turns **red** ("Camera is on", who is watching) with a
   **Lock camera** button.
-- Locked, the header shows **Camera locked**; tapping it offers *Unlock camera* or *Keep locked*
-  (also under the battery pill → *Camera*). Only a finger on the Tab5 changes it: `/tap` presses are
-  ignored there, and the lock survives restarts (NVS). The web page says when it is locked.
+- The header always shows **Camera unlocked** (amber) or **Camera locked** (green): tap it to lock
+  in advance, or unlock. Only a finger on the Tab5 changes it (the web page is view-only and cannot
+  tap anything), and the lock survives restarts (NVS). The web page says when it is locked.
 - The picture follows how the Tab5 is held: each frame is turned to match the screen rotation by the
   P4's PPA before JPEG encoding (`CAMERA_UPRIGHT_ROT` in `config.h`).
 

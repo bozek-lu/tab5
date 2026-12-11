@@ -17,7 +17,8 @@ idf.py -p COM3 flash monitor   # Tab5 USB-C; COM3 on the user's Windows PC
 
 Prefer updating over Wi-Fi: `python scripts/ota.py` (host `tab5.local`; reads OTA_TOKEN from secrets.h,
 never prints it). Check results remotely: `GET /log`, `GET /screenshot` (BMP, half size),
-`POST /tap?x=&y=` in screen coordinates, `POST /rotate?deg=`; see README. USB (`idf.py -p COM3 flash`)
+`POST /scroll?dy=`, `POST /rotate?deg=`; see README. There is no remote tapping (the page is
+view-only by the user's choice): check panels by asking the user to tap, or by forcing rotation and scrolling. USB (`idf.py -p COM3 flash`)
 is only needed when the partition table changes or OTA is broken. `idf.py monitor` needs a real
 terminal; from a tool, read COM3 with pyserial from the ESP-IDF Python (115200; RTS pulse resets).
 After creating secrets.h for the first time run `idf.py reconfigure` (ccache and __has_include).
@@ -31,11 +32,11 @@ before pushing.
 - `wifi.c`: station mode through the ESP32-C6 (`esp_wifi_remote` + `esp_hosted` 1.4.x over SDIO);
   functions are `tab5_wifi_*` because esp_hosted already exports `wifi_start`
 - `homepi.c`: fetches every source into whole cJSON documents (`homepi_docs_t`), strips emoji
-- `ui.c`: tiles, layouts for landscape/portrait, details panels, rotation, simulated taps; after `docs/home.png`
-- `remote.c`: web server (info, log, screenshot, tap, scroll, rotate, OTA); `orient.c`: BMI270 orientation
+- `ui.c`: tiles, layouts for landscape/portrait, details panels, rotation, camera lock panel and red warning; after `docs/home.png`
+- `remote.c`: web server (info, log, screenshot, camera, scroll, rotate, OTA); `orient.c`: BMI270 orientation
 - `sdcard.c`: microSD mount after Wi-Fi (shares the SD host with the C6: card slot 0, C6 slot 1)
 - `camera.c`: front camera through esp_video (V4L2), opened only while watched, turned with the PPA to the screen
-  rotation; lock in NVS, changed only by real touches (`real_touch()` in ui.c rejects `/tap`); `jpegenc.c`: shared hardware JPEG encoder
+  rotation; lock in NVS, changed only by the touch screen (`real_touch()` in ui.c); `jpegenc.c`: shared hardware JPEG encoder
   (screenshots and camera). Tuning file: `firmware/camera/sc202cs.json` (neutral colour matrix, see README)
 - `battery.c`: INA226 battery reading, charging on (raw I2C to expander 0x44; never the driver, it resets the chip and powers off the C6)
 - `web/index.html`: the page served at `/` to browsers (relative links: homepi proxies it under the tailnet)
