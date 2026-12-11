@@ -168,29 +168,6 @@
                 "min_step": 1
             }
         },
-        "awb": {
-            "model": 1,
-            "min_red_gain_step": 0.0033,
-            "min_blue_gain_step": 0.0033,
-            "min_counted": 1200,
-            "range": {
-                "green": {
-                    "max": 210,
-                    "min": 98
-                },
-                "rg": {
-                    "max": 0.879,
-                    "min": 0.3801
-                },
-                "bg": {
-                    "max": 0.6587,
-                    "min": 0.2903
-                }
-            },
-            "green_luma_env": "dummy_awb_luma",
-            "green_luma_init": 200,
-            "green_luma_step_ratio": 0.3
-        },
         "agc": {
             "exposure": {
                 "frame_delay": 3,

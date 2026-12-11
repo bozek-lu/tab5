@@ -3,12 +3,16 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "bsp/m5stack_tab5.h"
 #include "driver/i2c_master.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "nvs.h"
+#include "esp_timer.h"
+#include "camera.h"
 
 static const char *TAG = "battery";
 
@@ -33,6 +37,13 @@ static const char *TAG = "battery";
 #define P_CHG_EN (1 << 7)
 /* Which sign of the shunt current means charging; set from a reading on hardware */
 #define CHARGE_SIGN (-1.0f)
+
+/* Pack internal resistance (two cells, protection, wiring): the voltage under load is lower by I x R */
+#define PACK_OHMS 0.25f
+/* Charge counted into the pack reaches it at about this efficiency */
+#define CHARGE_EFFICIENCY 0.95f
+/* Kept unused at "0%": the pack's protection cuts off before it is really empty */
+#define RESERVE_PCT 5
 
 static i2c_master_dev_handle_t s_ina;
 static i2c_master_dev_handle_t s_exp;
@@ -89,11 +100,127 @@ static int percent_from_volts(float pack)
 	return 100;
 }
 
+/*
+ * Coulomb counter: the charge left is counted from the current (2 s steps), not read off the voltage,
+ * which sags under load and is steep near full (it made the percentage fall much faster than the real
+ * drain). The voltage only gives the starting point (when nothing is saved, or the saved count is far
+ * off), corrects the count near empty, and a finished charge sets it to full. Saved in NVS, so a
+ * restart or an update keeps it.
+ */
+static float s_mah = -1;
+static int s_saved_pct = -1;
+static int64_t s_saved_at;
+
+static void soc_save(void)
+{
+	int pct = (int)(s_mah / CAPACITY_MAH * 100 + 0.5f);
+	int64_t now = esp_timer_get_time();
+	if (pct == s_saved_pct && now - s_saved_at < 10LL * 60 * 1000000) {
+		return;
+	}
+	nvs_handle_t h;
+	if (nvs_open("battery", NVS_READWRITE, &h) == ESP_OK) {
+		nvs_set_u32(h, "mah10", (uint32_t)(s_mah * 10));
+		nvs_commit(h);
+		nvs_close(h);
+		s_saved_pct = pct;
+		s_saved_at = now;
+	}
+}
+
+static void soc_start(float volts, float ma)
+{
+	int from_volts = percent_from_volts(volts - ma / 1000.0f * PACK_OHMS);
+	uint32_t saved = 0;
+	nvs_handle_t h;
+	bool have = false;
+	if (nvs_open("battery", NVS_READONLY, &h) == ESP_OK) {
+		have = nvs_get_u32(h, "mah10", &saved) == ESP_OK;
+		nvs_close(h);
+	}
+	float saved_mah = saved / 10.0f;
+	int saved_pct = (int)(saved_mah / CAPACITY_MAH * 100 + 0.5f);
+	/* While charging the voltage reads high: trust the saved count then */
+	if (have && (ma > 30 || abs(saved_pct - from_volts) <= 20)) {
+		s_mah = saved_mah;
+		ESP_LOGI(TAG, "charge left %.0f mAh (%d%%, saved; voltage says %d%%)", s_mah, saved_pct, from_volts);
+	} else {
+		s_mah = from_volts / 100.0f * CAPACITY_MAH;
+		ESP_LOGI(TAG, "charge left %.0f mAh (%d%% from the voltage%s)", s_mah, from_volts,
+		         have ? ", saved count was off" : "");
+	}
+	s_saved_pct = -1;
+	soc_save();
+}
+
+/* ---------- what uses the battery: average draw per condition ---------- */
+
+static batt_load_t s_loads[BATT_LOADS];
+static int s_n_loads;
+static volatile int s_brightness = -1;
+
+void battery_set_brightness(int percent)
+{
+	s_brightness = percent;
+}
+
+static void load_note(float discharge_ma)
+{
+	static int key_bright = -2;
+	static bool key_cam;
+	static int stable;
+	int bright = s_brightness;
+	bool cam = camera_live();
+	if (bright != key_bright || cam != key_cam) {
+		key_bright = bright;
+		key_cam = cam;
+		stable = 0;
+		return;
+	}
+	if (bright < 0 || ++stable < 15) {
+		return; /* 30 s to settle after a change */
+	}
+	portENTER_CRITICAL(&s_lock);
+	batt_load_t *l = NULL;
+	for (int i = 0; i < s_n_loads; i++) {
+		if (s_loads[i].brightness == bright && s_loads[i].camera == cam) {
+			l = &s_loads[i];
+		}
+	}
+	if (!l && s_n_loads < BATT_LOADS) {
+		l = &s_loads[s_n_loads++];
+		*l = (batt_load_t){.brightness = bright, .camera = cam};
+	}
+	if (l) {
+		int n = l->samples < 300 ? l->samples : 300; /* plain average, then a 10-minute moving one */
+		l->ma = (l->ma * n + discharge_ma) / (n + 1);
+		l->samples++;
+	}
+	portEXIT_CRITICAL(&s_lock);
+}
+
+int battery_loads(batt_load_t *out)
+{
+	portENTER_CRITICAL(&s_lock);
+	int n = s_n_loads;
+	for (int i = 0; i < n; i++) {
+		out[i] = s_loads[i];
+	}
+	portEXIT_CRITICAL(&s_lock);
+	return n;
+}
+
+float battery_hours_at(float ma)
+{
+	return ma > 1 ? CAPACITY_MAH * (100 - RESERVE_PCT) / 100.0f / ma : 0;
+}
+
 static void battery_task(void *arg)
 {
-	float ma_avg = 0, v_avg = 0;
+	float ma_avg = 0, v_avg = 0, ma_long = 0;
 	bool first = true;
-	int log_every = 0;
+	int log_every = 0, full_for = 0;
+	int64_t last_us = 0;
 	while (true) {
 		int16_t raw_v, raw_shunt;
 		if (ina_read(0x02, &raw_v) == ESP_OK && ina_read(0x01, &raw_shunt) == ESP_OK) {
@@ -102,24 +229,47 @@ static void battery_task(void *arg)
 			/* smooth over about a minute (one reading every 2 s) */
 			v_avg = first ? volts : v_avg * 0.9f + volts * 0.1f;
 			ma_avg = first ? ma : ma_avg * 0.97f + ma * 0.03f;
+			ma_long = first ? -ma : ma_long * 0.995f + -ma * 0.005f; /* ~7 min, for the time left */
+			int64_t now_us = esp_timer_get_time();
+			if (first && volts >= 5.0f) {
+				soc_start(volts, ma);
+			} else if (s_mah >= 0) {
+				float hours = (now_us - last_us) / 3.6e9f;
+				s_mah += ma * hours * (ma > 0 ? CHARGE_EFFICIENCY : 1.0f);
+				s_mah = fminf(fmaxf(s_mah, 0), CAPACITY_MAH);
+			}
+			last_us = now_us;
 			first = false;
 			uint8_t in = 0;
 			exp_read(EXP_IN_STA, &in);
 			unsigned stat = (in & P_CHG_STAT) ? 1 : 0;
 
-			batt_info_t b = {.volts = v_avg, .ma = ma_avg, .percent = -1, .minutes = -1};
-			if (v_avg < 5.0f) {
+			batt_info_t b = {.volts = v_avg, .ma = ma_avg, .percent = -1, .minutes = -1, .mah_left = -1, .ma_long = ma_long};
+			if (v_avg < 5.0f || s_mah < 0) {
 				b.state = BATT_NONE;
 			} else {
-				b.percent = percent_from_volts(v_avg);
+				/* Full: on power, (almost) no charge current, voltage at the top, for a minute */
+				full_for = (ma_avg > -30 && fabsf(ma_avg) < 40 && v_avg > 8.2f) ? full_for + 1 : 0;
+				if (full_for >= 30) {
+					s_mah = CAPACITY_MAH;
+				}
+				/* Near empty the voltage is a good guide: pull the count down if it is too optimistic */
+				int from_volts = percent_from_volts(v_avg - ma_avg / 1000.0f * PACK_OHMS);
+				float pct_count = s_mah / CAPACITY_MAH * 100;
+				if (ma_avg < -30 && from_volts < 15 && pct_count > from_volts + 3) {
+					s_mah -= (pct_count - from_volts) / 100.0f * CAPACITY_MAH * 0.02f;
+				}
+				soc_save();
+				b.mah_left = s_mah;
+				b.percent = (int)(s_mah / CAPACITY_MAH * 100 + 0.5f);
 				if (ma_avg > 30) {
 					b.state = BATT_CHARGING;
-					b.minutes = (int)((100 - b.percent) / 100.0f * CAPACITY_MAH / ma_avg * 60);
+					b.minutes = (int)((CAPACITY_MAH - s_mah) / (ma_avg * CHARGE_EFFICIENCY) * 60);
 				} else if (ma_avg < -30) {
 					b.state = BATT_DISCHARGING;
-					/* keep a 10% reserve: the pack shuts down at 6.0 V */
-					float usable = fmaxf(0, b.percent - 10) / 100.0f * CAPACITY_MAH;
-					b.minutes = (int)(usable / -ma_avg * 60);
+					float usable = fmaxf(0, s_mah - RESERVE_PCT / 100.0f * CAPACITY_MAH);
+					b.minutes = ma_long > 5 ? (int)(usable / ma_long * 60) : -1;
+					load_note(-ma);
 				} else {
 					b.state = BATT_FULL;
 				}
@@ -137,8 +287,9 @@ static void battery_task(void *arg)
 			}
 			if (log_every-- <= 0) {
 				log_every = 150; /* every 5 minutes */
-				ESP_LOGI(TAG, "%.2f V (avg %.2f), %.0f mA (avg %.0f), charger status pin %u, %d%%", volts, v_avg,
-				         ma, ma_avg, (unsigned)stat, b.percent);
+				ESP_LOGI(TAG, "%.2f V (avg %.2f), %.0f mA (avg %.0f, 7 min %.0f), charger pin %u, %d%% (%.0f mAh), voltage says %d%%",
+				         volts, v_avg, ma, ma_avg, -ma_long, (unsigned)stat, b.percent, s_mah,
+				         percent_from_volts(v_avg - ma_avg / 1000.0f * PACK_OHMS));
 			}
 		}
 		vTaskDelay(pdMS_TO_TICKS(2000));

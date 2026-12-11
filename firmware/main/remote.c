@@ -367,6 +367,19 @@ static esp_err_t status_json_get(httpd_req_t *req)
 	cJSON_AddNumberToObject(bj, "minutes", b.minutes);
 	cJSON_AddNumberToObject(bj, "volts", roundf(b.volts * 100) / 100);
 	cJSON_AddNumberToObject(bj, "ma", roundf(b.ma));
+	cJSON_AddNumberToObject(bj, "mah_left", roundf(b.mah_left));
+	cJSON_AddNumberToObject(bj, "ma_7min", roundf(b.ma_long));
+	cJSON *loads = cJSON_AddArrayToObject(bj, "loads"); /* average draw per condition, measured on battery */
+	batt_load_t ld[BATT_LOADS];
+	for (int i = 0, n = battery_loads(ld); i < n; i++) {
+		cJSON *l = cJSON_CreateObject();
+		cJSON_AddNumberToObject(l, "brightness", ld[i].brightness);
+		cJSON_AddBoolToObject(l, "camera", ld[i].camera);
+		cJSON_AddNumberToObject(l, "ma", roundf(ld[i].ma));
+		cJSON_AddNumberToObject(l, "seconds", ld[i].samples * 2);
+		cJSON_AddNumberToObject(l, "hours_full", roundf(battery_hours_at(ld[i].ma) * 10) / 10);
+		cJSON_AddItemToArray(loads, l);
+	}
 	cJSON_AddStringToObject(j, "sd", sd);
 	cJSON_AddBoolToObject(j, "camera_live", camera_live());
 	cJSON_AddBoolToObject(j, "camera_blocked", camera_blocked());

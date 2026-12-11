@@ -20,6 +20,8 @@
 #include "config.h"
 #include "driver/ppa.h"
 #include "esp_heap_caps.h"
+#include "esp_video_isp_ioctl.h"
+#include <math.h>
 
 static const char *TAG = "camera";
 
@@ -32,6 +34,76 @@ static int s_users;
 static uint8_t *s_buf[NBUF];
 static size_t s_buf_len;
 static uint32_t s_w, s_h, s_fmt;
+
+/*
+ * White balance. Espressif's automatic one (in the IPA) left whites magenta-blue on this sensor, and
+ * this chip revision has no white-balance block: the ISP multiplies red/blue gains into the colour
+ * matrix. So the firmware measures each frame itself (gray world over near-neutral pixels) and sets
+ * those gains on the ISP device. The gains are kept between sessions, so a new view starts balanced.
+ */
+static int s_isp_fd = -1;
+static float s_rgain = 1.0f, s_bgain = 1.0f;
+
+static void awb_set(uint32_t id, float gain)
+{
+	struct v4l2_ext_control c = {.id = id, .value = (int32_t)(gain * V4L2_CID_RED_BALANCE_DEN)};
+	struct v4l2_ext_controls cs = {.ctrl_class = V4L2_CTRL_CLASS_USER, .count = 1, .controls = &c};
+	ioctl(s_isp_fd, VIDIOC_S_EXT_CTRLS, &cs);
+}
+
+static void awb_apply(void)
+{
+	if (s_isp_fd >= 0) {
+		awb_set(V4L2_CID_RED_BALANCE, s_rgain);
+		awb_set(V4L2_CID_BLUE_BALANCE, s_bgain);
+	}
+}
+
+static float clampf(float v, float lo, float hi)
+{
+	return v < lo ? lo : v > hi ? hi : v;
+}
+
+/* One step towards equal R, G and B averages of near-neutral pixels (every 8th pixel each way) */
+static void awb_update(const uint16_t *px, uint32_t w, uint32_t h)
+{
+	if (s_isp_fd < 0 || s_fmt != V4L2_PIX_FMT_RGB565) {
+		return;
+	}
+	uint64_t nr = 0, ng = 0, nb = 0, ar = 0, ag = 0, ab = 0;
+	uint32_t n = 0, an = 0;
+	for (uint32_t y = 4; y < h; y += 8) {
+		const uint16_t *row = px + (size_t)y * w;
+		for (uint32_t x = 4; x < w; x += 8) {
+			uint16_t v = row[x];
+			int r = ((v >> 11) & 31) << 3, g = ((v >> 5) & 63) << 2, b = (v & 31) << 3;
+			int mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+			int mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+			if (mx > 245 || g < 24) {
+				continue; /* clipped or too dark to say anything */
+			}
+			ar += r, ag += g, ab += b, an++;
+			if ((mx - mn) * 10 < mx * 3) { /* within 30%: probably something grey or white */
+				nr += r, ng += g, nb += b, n++;
+			}
+		}
+	}
+	if (n < 300) { /* hardly anything neutral in view: fall back to the whole picture */
+		nr = ar, ng = ag, nb = ab, n = an;
+	}
+	if (n < 300 || nr == 0 || nb == 0) {
+		return;
+	}
+	/* Aim a little warm (R 3% over G, B 5% under): exactly neutral looks cold under room light */
+	float r_err = 1.03f * ng / nr, b_err = 0.95f * ng / nb;
+	float rg = clampf(s_rgain * powf(r_err, 0.6f), 0.25f, 3.9f);
+	float bg = clampf(s_bgain * powf(b_err, 0.6f), 0.25f, 3.9f);
+	if (fabsf(rg - s_rgain) > 0.004f || fabsf(bg - s_bgain) > 0.004f) {
+		s_rgain = rg;
+		s_bgain = bg;
+		awb_apply();
+	}
+}
 
 static void lock(void)
 {
@@ -103,6 +175,11 @@ static esp_err_t open_stream(void)
 		return ESP_FAIL;
 	}
 	s_fd = fd;
+	s_isp_fd = open(ESP_VIDEO_ISP1_DEVICE_NAME, O_RDWR);
+	if (s_isp_fd < 0) {
+		ESP_LOGW(TAG, "no ISP device: white balance stays as it is");
+	}
+	awb_apply();
 	s_w = fmt.fmt.pix.width;
 	s_h = fmt.fmt.pix.height;
 	s_fmt = fmt.fmt.pix.pixelformat;
@@ -195,7 +272,11 @@ void camera_release(void)
 		ioctl(s_fd, VIDIOC_STREAMOFF, &type);
 		close(s_fd);
 		s_fd = -1;
-		ESP_LOGI(TAG, "stopped");
+		if (s_isp_fd >= 0) {
+			close(s_isp_fd);
+			s_isp_fd = -1;
+		}
+		ESP_LOGI(TAG, "stopped (white balance r %.2f b %.2f)", s_rgain, s_bgain);
 		last = true;
 	}
 	unlock();
@@ -269,6 +350,7 @@ esp_err_t camera_jpeg(uint8_t *out, size_t cap, uint32_t *size, int quality, int
 	struct v4l2_buffer b = {.type = V4L2_BUF_TYPE_VIDEO_CAPTURE, .memory = V4L2_MEMORY_MMAP};
 	esp_err_t err = ioctl(s_fd, VIDIOC_DQBUF, &b) == 0 ? ESP_OK : ESP_FAIL;
 	if (err == ESP_OK) {
+		awb_update((const uint16_t *)s_buf[b.index], s_w, s_h);
 		int ccw = ((screen_rot - CAMERA_UPRIGHT_ROT) % 360 + 360) % 360;
 		uint32_t w = s_w, h = s_h;
 		const uint8_t *src = turn_frame(s_buf[b.index], ccw, &w, &h);

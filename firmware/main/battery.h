@@ -21,9 +21,27 @@ typedef struct {
 	float ma;         /* smoothed current, positive = into the battery */
 	int percent;      /* -1 when unknown */
 	int minutes;      /* to empty when discharging, to full when charging; -1 when unknown */
+	float mah_left;   /* counted charge left (coulomb counter), -1 when unknown */
+	float ma_long;    /* discharge current averaged over ~7 minutes (positive), for the time left */
 } batt_info_t;
+
+/* Average draw measured for one condition (screen brightness, camera on or off) while on battery */
+typedef struct {
+	int brightness;   /* percent */
+	bool camera;
+	float ma;         /* average discharge current */
+	int samples;      /* 2 s readings behind it */
+} batt_load_t;
+
+#define BATT_LOADS 6
 
 void battery_start(void);
 batt_info_t battery_info(void);
 /* Short text such as "76% · 3 h 10 min" or "Charging 76% · full in 1 h 5 min" */
 void battery_text(const batt_info_t *b, char *out, size_t size);
+/* The UI says what the screen brightness is, so draws can be told apart */
+void battery_set_brightness(int percent);
+/* Conditions measured so far (copied into out, at most BATT_LOADS); returns how many */
+int battery_loads(batt_load_t *out);
+/* Full-battery runtime at a given draw, in hours */
+float battery_hours_at(float ma);

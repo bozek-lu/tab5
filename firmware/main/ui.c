@@ -1215,8 +1215,25 @@ static void detail_device(void)
 	battery_text(&bi, buf, sizeof buf);
 	d_kv("Battery", buf);
 	if (bi.state != BATT_UNKNOWN && bi.state != BATT_NONE) {
-		snprintf(buf, sizeof buf, "%.2f V, %+.0f mA (+ = charging), NP-F550 2000 mAh", bi.volts, bi.ma);
+		snprintf(buf, sizeof buf, "%.0f of 2000 mAh left (counted), %.2f V, %+.0f mA (+ = charging)", bi.mah_left,
+		         bi.volts, bi.ma);
 		d_kv("Battery details", buf);
+		/* What uses it: average draw measured per condition while on battery */
+		batt_load_t loads[BATT_LOADS];
+		int n = battery_loads(loads);
+		for (int i = 0; i < n; i++) {
+			if (loads[i].samples < 30) {
+				continue; /* under a minute of data */
+			}
+			char label[48];
+			snprintf(label, sizeof label, "Screen %d%%%s", loads[i].brightness, loads[i].camera ? " + camera" : "");
+			snprintf(buf, sizeof buf, "%.0f mA (%.1f W): a full battery lasts %.1f h", loads[i].ma,
+			         loads[i].ma * bi.volts / 1000, battery_hours_at(loads[i].ma));
+			d_kv(label, buf);
+		}
+		if (n == 0) {
+			d_text("Power use per screen brightness and camera shows here after a few minutes on battery.", C_MUTED);
+		}
 	}
 	const esp_app_desc_t *app = esp_app_get_description();
 	snprintf(buf, sizeof buf, "%s, built %s %s", app->version, app->date, app->time);
@@ -1628,6 +1645,7 @@ static void tick(lv_timer_t *t)
 		if (want_b != s_brightness) {
 			bsp_display_brightness_set(want_b);
 			s_brightness = want_b;
+			battery_set_brightness(want_b);
 		}
 	}
 

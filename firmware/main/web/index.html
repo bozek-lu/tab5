@@ -94,7 +94,11 @@ async function post(url, what) {
 /* Camera: open to the LAN and the tailnet (homepi), no key.
  * While anyone watches, the Tab5 screen turns red; the camera can be locked and unlocked only on the Tab5. */
 let mode = 'screen';
-let turn = +((localStorage.removeItem('tab5turn'), localStorage.getItem('tab5camturn')) || 0);
+/* The Tab5 already turns the camera picture to how it is held; "Turn picture" is a one-off extra turn
+ * for this visit only (an older page saved it per browser, which kept the picture sideways: forget it) */
+localStorage.removeItem('tab5turn');
+localStorage.removeItem('tab5camturn');
+let turn = 0;
 const hint = document.getElementById('hint');
 
 async function cameraState() {
@@ -154,7 +158,6 @@ document.getElementById('cam').addEventListener('click', showCamera);
 document.getElementById('screen').addEventListener('click', showScreen);
 document.getElementById('turn').addEventListener('click', () => {
   turn = (turn + 90) % 360;
-  localStorage.setItem('tab5camturn', turn);
   if (mode === 'camera') shot.style.transform = `rotate(${turn}deg)`;
 });
 
