@@ -1,7 +1,8 @@
 /* Settings that are not secret. Wi-Fi credentials live in secrets.h. */
 #pragma once
 
-#if __has_include("secrets.h")
+/* TAB5_HAVE_SECRETS comes from main/CMakeLists.txt (not __has_include, which ccache misses) */
+#ifdef TAB5_HAVE_SECRETS
 #include "secrets.h"
 #else
 #include "secrets.example.h"
@@ -10,16 +11,38 @@
 /* homepi on the LAN (an IP avoids needing mDNS on the Tab5) */
 #define HOMEPI_HOST       "<homepi>"
 #define HOMEPI_STATUS_URL "http://" HOMEPI_HOST "/status/"          /* Homepage public/ JSON files */
-#define HOMEPI_GLANCES    "http://" HOMEPI_HOST ":61208/api/4/quicklook"
+#define HOMEPI_GLANCES    "http://" HOMEPI_HOST ":61208/api/4/"           /* + quicklook, containers */
 #define HOMEPI_SONGS      "http://" HOMEPI_HOST ":8095/songs.json"
 
 #define REFRESH_SECONDS   30
 
+/* Hourly/daily forecast straight from Open-Meteo, city-level coordinates (same as the Pi's weather.py) */
+#define FORECAST_URL "https://api.open-meteo.com/v1/forecast?latitude=<lat>&longitude=<lon>" \
+	"&timezone=Europe%2FWarsaw&forecast_days=3" \
+	"&hourly=temperature_2m,precipitation_probability,precipitation,weather_code,wind_speed_10m" \
+	"&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum," \
+	"precipitation_probability_max,wind_speed_10m_max,sunrise,sunset"
+#define FORECAST_SECONDS  1800
+
 /* Poland: CET/CEST */
 #define LOCAL_TZ          "CET-1CEST,M3.5.0,M10.5.0/3"
+
+/* Updates over Wi-Fi need OTA_TOKEN in secrets.h; without it the update endpoint is off */
+#ifndef OTA_TOKEN
+#define OTA_TOKEN ""
+#endif
 
 /* Screen brightness by day and at night (percent) */
 #define BRIGHTNESS_DAY    80
 #define BRIGHTNESS_NIGHT  15
 #define NIGHT_FROM_HOUR   23
 #define NIGHT_TO_HOUR     7
+
+/*
+ * Screen rotation for gravity along each accelerometer axis (orient.c). Native panel is portrait;
+ * if the picture ends up upside down in some position, swap the pair for that axis.
+ */
+#define IMU_ROT_X_POS 270
+#define IMU_ROT_X_NEG 90
+#define IMU_ROT_Y_POS 0
+#define IMU_ROT_Y_NEG 180

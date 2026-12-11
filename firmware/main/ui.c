@@ -1,0 +1,1422 @@
+#include "ui.h"
+
+#include <ctype.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "bsp/m5stack_tab5.h"
+#include "config.h"
+#include "esp_app_desc.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_netif.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "esp_wifi.h"
+#include "fonts.h"
+#include "orient.h"
+#include "wifi.h"
+
+static const char *TAG = "ui";
+
+/* Colours from the design mockup */
+#define C_BG     lv_color_hex(0x0f1218)
+#define C_PANEL  lv_color_hex(0x171b23)
+#define C_PANEL2 lv_color_hex(0x1e2430)
+#define C_LINE   lv_color_hex(0x2a3140)
+#define C_TEXT   lv_color_hex(0xe8ecf3)
+#define C_MUTED  lv_color_hex(0x8b94a7)
+#define C_ACCENT lv_color_hex(0x4cc2ff)
+#define C_OK     lv_color_hex(0x4fd18b)
+#define C_WARN   lv_color_hex(0xffc24c)
+#define C_BAD    lv_color_hex(0xff5d6c)
+#define C_PURPLE lv_color_hex(0xb48cff)
+
+#define HEADER_H 64
+#define MARGIN   20
+#define GAP      16
+
+static const char *const MONTHS[] = {"January", "February", "March",     "April",   "May",      "June",
+                                     "July",    "August",   "September", "October", "November", "December"};
+static const char *const DAYS[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
+
+typedef enum {
+	DET_NONE = -1,
+	DET_DEVICE,
+	DET_SOURCES,
+	DET_WEATHER,
+	DET_PI,
+	DET_CLAUDE,
+	DET_BUDGET,
+	DET_PIANO,
+	DET_PANDORA,
+	DET_LOTTO,
+	DET_RECEIPTS,
+	DET_DEVICES,
+	DET_DIET,
+} detail_t;
+
+static lv_display_t *s_disp;
+static homepi_docs_t *s_docs;
+static int s_rot = 90;            /* applied rotation */
+static volatile int s_forced = -1; /* from /rotate, -1 = follow the IMU */
+static detail_t s_detail = DET_NONE;
+static volatile int s_scroll_req = -1;
+static lv_obj_t *s_content, *s_overlay;
+static bool s_show_balance;
+static int s_brightness = -1;
+
+/* Widgets of the current layout (rebuilt when the screen turns) */
+static struct {
+	lv_obj_t *containers_dot, *containers, *updated, *wifi_dot, *wifi, *pi_dot, *pi;
+	lv_obj_t *clock, *date;
+	lv_obj_t *weather_icon, *weather_temp, *weather_sub, *rain, *rain_hours, *wind, *sun, *hours;
+	lv_obj_t *uptime, *cpu_bar, *cpu, *mem_bar, *mem, *temp_bar, *temp, *disk, *power;
+	lv_obj_t *meals_title, *meals_kcal, *meal_dot[3], *meal_line[3], *meal_state[3], *meal_name[3];
+	lv_obj_t *budget_title, *fin_updated, *month_out, *top_month, *last_month, *balance;
+	lv_obj_t *song_count, *song_title[3], *song_meta[3];
+	lv_obj_t *claude, *pandora, *lotto, *receipts, *devices;
+	lv_obj_t *diet_card;
+	int diet_x, diet_y, diet_w;
+	bool landscape;
+} ui;
+
+/* ======================= widget helpers ======================= */
+
+/* Inner parts of a tile: not clickable, so a tap anywhere lands on the tile itself */
+static void passive(lv_obj_t *o)
+{
+	lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
+	lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+}
+
+static lv_obj_t *box(lv_obj_t *parent, int x, int y, int w, int h, lv_color_t bg, int radius)
+{
+	lv_obj_t *o = lv_obj_create(parent);
+	lv_obj_remove_style_all(o);
+	lv_obj_set_pos(o, x, y);
+	lv_obj_set_size(o, w, h);
+	lv_obj_set_style_bg_color(o, bg, 0);
+	lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
+	lv_obj_set_style_radius(o, radius, 0);
+	passive(o);
+	return o;
+}
+
+static lv_obj_t *text(lv_obj_t *parent, const lv_font_t *font, lv_color_t color, int x, int y, const char *t)
+{
+	lv_obj_t *l = lv_label_create(parent);
+	lv_obj_set_style_text_font(l, font, 0);
+	lv_obj_set_style_text_color(l, color, 0);
+	lv_label_set_text(l, t ? t : "");
+	lv_obj_set_pos(l, x, y);
+	passive(l);
+	return l;
+}
+
+static lv_obj_t *text_right(lv_obj_t *parent, const lv_font_t *font, lv_color_t color, int x_from_right, int y,
+                            const char *t)
+{
+	lv_obj_t *l = text(parent, font, color, 0, 0, t);
+	lv_obj_align(l, LV_ALIGN_TOP_RIGHT, -x_from_right, y);
+	return l;
+}
+
+static lv_obj_t *text_clip(lv_obj_t *parent, const lv_font_t *font, lv_color_t color, int x, int y, int width,
+                           const char *t)
+{
+	lv_obj_t *l = text(parent, font, color, x, y, t);
+	/* one line high, or LVGL wraps instead of cutting with "..." */
+	lv_obj_set_size(l, width, lv_font_get_line_height(font));
+	lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
+	return l;
+}
+
+static void set(lv_obj_t *label, const char *s)
+{
+	if (label) {
+		lv_label_set_text(label, (s && *s) ? s : "–");
+	}
+}
+
+static void open_detail(detail_t d);
+
+static void tile_clicked(lv_event_t *e)
+{
+	ESP_LOGI(TAG, "tile clicked (details %d)", (int)(intptr_t)lv_event_get_user_data(e));
+	open_detail((detail_t)(intptr_t)lv_event_get_user_data(e));
+}
+
+/* A tile: clickable panel that opens a details view */
+static lv_obj_t *tile(lv_obj_t *parent, int x, int y, int w, int h, detail_t detail)
+{
+	lv_obj_t *o = lv_obj_create(parent);
+	lv_obj_remove_style_all(o);
+	lv_obj_set_pos(o, x, y);
+	lv_obj_set_size(o, w, h);
+	lv_obj_set_style_bg_color(o, C_PANEL, 0);
+	lv_obj_set_style_bg_color(o, C_PANEL2, LV_STATE_PRESSED);
+	lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
+	lv_obj_set_style_radius(o, 14, 0);
+	lv_obj_set_style_border_color(o, C_LINE, 0);
+	lv_obj_set_style_border_width(o, 1, 0);
+	lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_add_event_cb(o, tile_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)detail);
+	return o;
+}
+
+static lv_obj_t *tile_title(lv_obj_t *t, const char *s)
+{
+	lv_obj_t *l = text(t, font_15, C_MUTED, 20, 20, s);
+	lv_obj_set_style_text_letter_space(l, 1, 0);
+	return l;
+}
+
+static lv_obj_t *row(lv_obj_t *parent, int gap)
+{
+	lv_obj_t *o = lv_obj_create(parent);
+	lv_obj_remove_style_all(o);
+	lv_obj_set_size(o, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+	lv_obj_set_flex_flow(o, LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(o, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_style_pad_column(o, gap, 0);
+	passive(o);
+	return o;
+}
+
+/* Rounded pill: optional coloured dot + text. Clickable when detail != DET_NONE. Returns the label. */
+static lv_obj_t *pill(lv_obj_t *parent, int height, lv_obj_t **dot_out, detail_t detail)
+{
+	lv_obj_t *p = row(parent, 8);
+	lv_obj_set_height(p, height);
+	lv_obj_set_style_pad_hor(p, 16, 0);
+	lv_obj_set_style_radius(p, height / 2, 0);
+	lv_obj_set_style_bg_color(p, C_PANEL2, 0);
+	lv_obj_set_style_bg_color(p, C_LINE, LV_STATE_PRESSED);
+	lv_obj_set_style_bg_opa(p, LV_OPA_COVER, 0);
+	lv_obj_set_style_border_color(p, C_LINE, 0);
+	lv_obj_set_style_border_width(p, 1, 0);
+	if (detail != DET_NONE) {
+		lv_obj_add_flag(p, LV_OBJ_FLAG_CLICKABLE);
+		lv_obj_add_event_cb(p, tile_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)detail);
+	}
+	if (dot_out) {
+		lv_obj_t *dot = box(p, 0, 0, 10, 10, C_MUTED, LV_RADIUS_CIRCLE);
+		*dot_out = dot;
+	}
+	lv_obj_t *l = text(p, font_17, C_TEXT, 0, 0, "…");
+	return l;
+}
+
+static void set_dot(lv_obj_t *dot, lv_color_t c)
+{
+	if (dot) {
+		lv_obj_set_style_bg_color(dot, c, 0);
+	}
+}
+
+static lv_obj_t *bar(lv_obj_t *parent, int x, int y, int w)
+{
+	lv_obj_t *b = lv_bar_create(parent);
+	lv_obj_remove_style_all(b);
+	lv_obj_set_pos(b, x, y);
+	lv_obj_set_size(b, w, 8);
+	lv_bar_set_range(b, 0, 100);
+	lv_obj_set_style_bg_color(b, C_PANEL2, LV_PART_MAIN);
+	lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_PART_MAIN);
+	lv_obj_set_style_radius(b, 4, LV_PART_MAIN);
+	lv_obj_set_style_bg_color(b, C_ACCENT, LV_PART_INDICATOR);
+	lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_PART_INDICATOR);
+	lv_obj_set_style_radius(b, 4, LV_PART_INDICATOR);
+	passive(b);
+	return b;
+}
+
+static lv_obj_t *stat_box(lv_obj_t *parent, int x, int y, int w, const char *caption, lv_obj_t **box_out)
+{
+	lv_obj_t *b = box(parent, x, y, w, 60, C_PANEL2, 10);
+	text(b, font_14, C_MUTED, 12, 8, caption);
+	if (box_out) {
+		*box_out = b;
+	}
+	return text_clip(b, font_20, C_TEXT, 12, 28, w - 24, "–");
+}
+
+/* ======================= small data helpers ======================= */
+
+static const cJSON *doc(homepi_src_t s)
+{
+	return s_docs ? s_docs->doc[s] : NULL;
+}
+
+static bool time_ok(struct tm *tm)
+{
+	time_t now = time(NULL);
+	localtime_r(&now, tm);
+	return tm->tm_year >= 124; /* NTP has set the clock */
+}
+
+/* Rounded temperature without "-0" */
+static int deg(double v)
+{
+	long r = lround(v);
+	return r == 0 ? 0 : (int)r;
+}
+
+static const char *weather_word(int code)
+{
+	switch (code) {
+	case 0: return "bezchmurnie";
+	case 1: return "prawie bezchmurnie";
+	case 2: return "częściowe zachmurzenie";
+	case 3: return "pochmurno";
+	case 45: case 48: return "mgła";
+	case 51: case 53: case 55: return "mżawka";
+	case 56: case 57: return "marznąca mżawka";
+	case 61: case 63: return "deszcz";
+	case 65: case 82: return "ulewa";
+	case 66: case 67: return "marznący deszcz";
+	case 71: case 73: return "śnieg";
+	case 75: return "śnieżyca";
+	case 77: return "ziarna śniegu";
+	case 80: case 81: return "przelotny deszcz";
+	case 85: case 86: return "przelotny śnieg";
+	case 95: case 96: case 99: return "burza";
+	default: return "zmiennie";
+	}
+}
+
+static const char *weather_symbol(const char *sky)
+{
+	if (strstr(sky, "burz")) return "⚡";
+	if (strstr(sky, "śnie")) return "❄";
+	if (strstr(sky, "deszcz") || strstr(sky, "ulew") || strstr(sky, "mżaw")) return "☂";
+	if (strstr(sky, "bezchmur")) return "☀";
+	if (*sky) return "☁";
+	return "";
+}
+
+/* Index of the current hour in the forecast's hourly arrays, -1 if unknown */
+static int forecast_now_index(const cJSON *fc)
+{
+	struct tm tm;
+	if (!fc || !time_ok(&tm)) {
+		return -1;
+	}
+	char key[20];
+	strftime(key, sizeof key, "%Y-%m-%dT%H:00", &tm);
+	const cJSON *times = cJSON_GetObjectItem(cJSON_GetObjectItem(fc, "hourly"), "time");
+	int i = 0;
+	const cJSON *t;
+	cJSON_ArrayForEach(t, times)
+	{
+		if (cJSON_IsString(t) && strcmp(t->valuestring, key) == 0) {
+			return i;
+		}
+		i++;
+	}
+	return -1;
+}
+
+static double arr_num(const cJSON *parent, const char *key, int i)
+{
+	const cJSON *v = cJSON_GetArrayItem(cJSON_GetObjectItem(parent, key), i);
+	return cJSON_IsNumber(v) ? v->valuedouble : 0;
+}
+
+static const char *arr_str(const cJSON *parent, const char *key, int i)
+{
+	const cJSON *v = cJSON_GetArrayItem(cJSON_GetObjectItem(parent, key), i);
+	return cJSON_IsString(v) ? v->valuestring : "";
+}
+
+static lv_color_t meal_color(const char *status)
+{
+	if (strcmp(status, "done") == 0) return C_OK;
+	if (strcmp(status, "due") == 0) return C_WARN;
+	if (strcmp(status, "snoozed") == 0) return C_PURPLE;
+	return C_MUTED;
+}
+
+static const char *meal_status_text(const char *status)
+{
+	if (strcmp(status, "done") == 0) return "eaten";
+	if (strcmp(status, "due") == 0) return "now";
+	if (strcmp(status, "snoozed") == 0) return "snoozed";
+	return "";
+}
+
+static void day_title(const cJSON *day, char *out, size_t size)
+{
+	const char *date = jstr(day, "date");
+	bool today = cJSON_IsTrue(cJSON_GetObjectItem(day, "today"));
+	double kcal = jnum(day, "kcal", 0);
+	snprintf(out, size, "%s %s", today ? "Today" : "Next day", date);
+	if (!cJSON_IsTrue(cJSON_GetObjectItem(day, "catering"))) {
+		snprintf(out + strlen(out), size - strlen(out), " · no catering");
+	} else if (kcal > 0) {
+		snprintf(out + strlen(out), size - strlen(out), " · %.0f kcal", kcal);
+	}
+}
+
+/* ======================= tiles ======================= */
+
+static void build_header(int W)
+{
+	lv_obj_t *hdr = box(lv_screen_active(), 0, 0, W, HEADER_H, C_PANEL, 0);
+	lv_obj_set_style_border_color(hdr, C_LINE, 0);
+	lv_obj_set_style_border_width(hdr, 1, 0);
+	lv_obj_set_style_border_side(hdr, LV_BORDER_SIDE_BOTTOM, 0);
+	lv_obj_t *left = row(hdr, 14);
+	lv_obj_align(left, LV_ALIGN_LEFT_MID, MARGIN, 0);
+	text(left, font_22, C_TEXT, 0, 0, "homepi");
+	ui.containers = pill(left, 40, &ui.containers_dot, DET_PI);
+	ui.updated = text(left, font_15, C_MUTED, 0, 0, "");
+	lv_obj_t *right = row(hdr, 10);
+	lv_obj_align(right, LV_ALIGN_RIGHT_MID, -MARGIN, 0);
+	ui.wifi = pill(right, 40, &ui.wifi_dot, DET_DEVICE);
+	ui.pi = pill(right, 40, &ui.pi_dot, DET_SOURCES);
+}
+
+static void build_clock(lv_obj_t *p, int x, int y, int w, int h)
+{
+	lv_obj_t *t = tile(p, x, y, w, h, DET_DEVICE);
+	ui.clock = text(t, font_clock, C_TEXT, 14, -4, "--:--");
+	ui.date = text(t, font_22, C_MUTED, 22, h - 56, "waiting for the time…");
+}
+
+static void build_weather(lv_obj_t *p, int x, int y, int w, int h)
+{
+	lv_obj_t *t = tile(p, x, y, w, h, DET_WEATHER);
+	ui.weather_icon = text(t, font_symbols, C_TEXT, 20, 16, "");
+	ui.weather_temp = text(t, font_34, C_TEXT, 92, 16, "–");
+	ui.weather_sub = text_clip(t, font_15, C_MUTED, 94, 60, w - 114, "");
+	const char *caps[] = {"Rain", "Rain hours", "Wind", "Sun"};
+	lv_obj_t **vals[] = {&ui.rain, &ui.rain_hours, &ui.wind, &ui.sun};
+	bool wide = w >= 600;
+	int cw = wide ? (w - 40) / 4 : (w - 40) / 2;
+	for (int i = 0; i < 4; i++) {
+		int cx = 20 + (wide ? i : i % 2) * cw;
+		int cy = wide ? 104 : 104 + (i / 2) * 62;
+		text(t, font_15, C_MUTED, cx, cy, caps[i]);
+		*vals[i] = text_clip(t, font_20, C_TEXT, cx, cy + 22, cw - 10, "–");
+	}
+	int hy = wide ? 162 : 236;
+	text(t, font_15, C_MUTED, 20, hy, "Next hours");
+	ui.hours = text_clip(t, font_17, C_TEXT, 20, hy + 22, w - 40, "–");
+	if (wide) {
+		lv_obj_set_pos(ui.hours, 120, hy - 1);
+		lv_obj_set_width(ui.hours, w - 140);
+	}
+}
+
+static void build_pi(lv_obj_t *p, int x, int y, int w, int h)
+{
+	lv_obj_t *t = tile(p, x, y, w, h, DET_PI);
+	tile_title(t, "RASPBERRY PI");
+	ui.uptime = text_right(t, font_14, C_MUTED, 20, 22, "");
+	const char *names[] = {"CPU", "Memory", "Temp"};
+	lv_obj_t **bars[] = {&ui.cpu_bar, &ui.mem_bar, &ui.temp_bar};
+	lv_obj_t **vals[] = {&ui.cpu, &ui.mem, &ui.temp};
+	for (int i = 0; i < 3; i++) {
+		int ry = 58 + i * 34;
+		text(t, font_17, C_TEXT, 20, ry, names[i]);
+		*bars[i] = bar(t, 110, ry + 6, w - 110 - 90);
+		*vals[i] = text_right(t, font_17, C_TEXT, 20, ry, "–");
+	}
+	int bw = (w - 50) / 2;
+	ui.disk = stat_box(t, 20, h - 80, bw, "Free space", NULL);
+	ui.power = stat_box(t, 30 + bw, h - 80, bw, "Power", NULL);
+}
+
+/* Meals tile: the day still to eat (today, or the next catering day once today is done) */
+static void build_meals(lv_obj_t *p, int x, int y, int w, int h)
+{
+	lv_obj_t *t = tile(p, x, y, w, h, DET_DIET);
+	ui.meals_title = tile_title(t, "MEALS");
+	ui.meals_kcal = text_right(t, font_14, C_MUTED, 20, 22, "");
+	for (int i = 0; i < 3; i++) {
+		lv_obj_t *b = box(t, 20, 52 + i * 72, w - 40, 64, C_PANEL2, 10);
+		ui.meal_dot[i] = box(b, 14, 14, 10, 10, C_MUTED, LV_RADIUS_CIRCLE);
+		ui.meal_line[i] = text_clip(b, font_15, C_MUTED, 32, 8, w - 150, "");
+		ui.meal_state[i] = text_right(b, font_15, C_MUTED, 14, 8, "");
+		ui.meal_name[i] = text_clip(b, font_17, C_TEXT, 32, 32, w - 86, "");
+	}
+}
+
+static void balance_clicked(lv_event_t *e)
+{
+	s_show_balance = !s_show_balance;
+	set(ui.balance, s_show_balance ? jstr(doc(SRC_FINANCE), "balance") : "• • • • •");
+}
+
+static void build_budget(lv_obj_t *p, int x, int y, int w, int h)
+{
+	lv_obj_t *t = tile(p, x, y, w, h, DET_BUDGET);
+	ui.budget_title = tile_title(t, "BUDGET");
+	ui.fin_updated = text_right(t, font_14, C_MUTED, 20, 22, "");
+	text(t, font_17, C_MUTED, 20, 54, "Spent this month");
+	ui.month_out = text(t, font_44, C_TEXT, 20, 76, "–");
+	ui.top_month = text_clip(t, font_15, C_MUTED, 20, 134, w - 40, "");
+	int bw = (w - 50) / 2;
+	ui.last_month = stat_box(t, 20, h - 80, bw, "Last month", NULL);
+	lv_obj_t *bal_box;
+	ui.balance = stat_box(t, 30 + bw, h - 80, bw, "Balance · tap", &bal_box);
+	lv_label_set_text(ui.balance, s_show_balance ? jstr(doc(SRC_FINANCE), "balance") : "• • • • •");
+	lv_obj_add_flag(bal_box, LV_OBJ_FLAG_CLICKABLE);
+	lv_obj_set_style_bg_color(bal_box, C_LINE, LV_STATE_PRESSED);
+	lv_obj_add_event_cb(bal_box, balance_clicked, LV_EVENT_CLICKED, NULL);
+}
+
+static void build_piano(lv_obj_t *p, int x, int y, int w, int h)
+{
+	lv_obj_t *t = tile(p, x, y, w, h, DET_PIANO);
+	tile_title(t, "PIANO");
+	ui.song_count = text_right(t, font_14, C_MUTED, 20, 22, "");
+	for (int i = 0; i < 3; i++) {
+		lv_obj_t *b = box(t, 20, 52 + i * 64, w - 40, 56, C_PANEL2, 10);
+		ui.song_title[i] = text_clip(b, font_17, C_TEXT, 14, 7, w - 68, "");
+		ui.song_meta[i] = text_clip(b, font_14, C_MUTED, 14, 31, w - 68, "");
+	}
+}
+
+static lv_obj_t *build_pills(lv_obj_t *p, int x, int y, int w)
+{
+	lv_obj_t *r = row(p, 12);
+	lv_obj_set_pos(r, x, y);
+	lv_obj_set_width(r, w);
+	lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW_WRAP);
+	lv_obj_set_style_pad_row(r, 12, 0);
+	ui.claude = pill(r, 46, NULL, DET_CLAUDE);
+	ui.pandora = pill(r, 46, NULL, DET_PANDORA);
+	ui.lotto = pill(r, 46, NULL, DET_LOTTO);
+	ui.receipts = pill(r, 46, NULL, DET_RECEIPTS);
+	ui.devices = pill(r, 46, NULL, DET_DEVICES);
+	return r;
+}
+
+/* Diet tile: rebuilt on every refresh because the number of days/meals can change */
+static void fill_diet(void)
+{
+	lv_obj_t *t = ui.diet_card;
+	if (!t) {
+		return;
+	}
+	lv_obj_clean(t);
+	int w = ui.diet_w;
+	tile_title(t, "DIET");
+	const cJSON *d = doc(SRC_DIET);
+	if (!d) {
+		text_clip(t, font_17, C_MUTED, 20, 56, w - 40, "No menu yet (the Pi does not publish diet.json).");
+		lv_obj_set_height(t, 100);
+		return;
+	}
+	char buf[96];
+	snprintf(buf, sizeof buf, "catering until %s · updated %s", jstr(d, "end"), jstr(d, "updated"));
+	text_right(t, font_14, C_MUTED, 20, 22, buf);
+
+	const cJSON *days = cJSON_GetObjectItem(d, "days");
+	int n = cJSON_GetArraySize(days);
+	int cols = ui.landscape && n > 1 ? 2 : 1;
+	int bw = (w - 40 - (cols - 1) * GAP) / cols;
+	int block_h = 0, i = 0;
+	const cJSON *day;
+	cJSON_ArrayForEach(day, days)
+	{
+		int bx = 20 + (i % cols) * (bw + GAP);
+		int by = 58 + (i / cols) * (block_h + GAP);
+		day_title(day, buf, sizeof buf);
+		text(t, font_20, C_TEXT, bx, by, buf);
+		int my = by + 34;
+		const cJSON *m;
+		cJSON_ArrayForEach(m, cJSON_GetObjectItem(day, "meals"))
+		{
+			lv_obj_t *b = box(t, bx, my, bw, 92, C_PANEL2, 10);
+			const char *status = jstr(m, "status");
+			box(b, 14, 16, 10, 10, meal_color(status), LV_RADIUS_CIRCLE);
+			char line[80];
+			double kcal = jnum(m, "kcal", 0);
+			snprintf(line, sizeof line, kcal > 0 ? "%s · %s · %.0f kcal" : "%s · %s", jstr(m, "time"),
+			         jstr(m, "meal"), kcal);
+			text(b, font_15, C_MUTED, 32, 10, line);
+			text_right(b, font_15, meal_color(status), 14, 10, meal_status_text(status));
+			lv_obj_t *name = text(b, font_17, C_TEXT, 32, 34, *jstr(m, "name") ? jstr(m, "name") : "(dish unknown)");
+			lv_obj_set_size(name, bw - 46, 46);
+			lv_label_set_long_mode(name, LV_LABEL_LONG_MODE_DOTS);
+			my += 100;
+		}
+		block_h = my - by;
+		i++;
+	}
+	int rows = (n + cols - 1) / cols;
+	lv_obj_set_height(t, 58 + rows * block_h + (rows - 1) * GAP + 12);
+}
+
+/* ======================= details panel ======================= */
+
+static lv_obj_t *s_body;
+
+static void close_detail(lv_event_t *e)
+{
+	if (e && lv_event_get_target(e) != lv_event_get_current_target(e)) {
+		return; /* tap inside the panel, not on the dimmed background */
+	}
+	if (s_overlay) {
+		lv_obj_delete(s_overlay);
+		s_overlay = NULL;
+	}
+	s_detail = DET_NONE;
+}
+
+static void d_heading(const char *s)
+{
+	lv_obj_t *l = lv_label_create(s_body);
+	lv_obj_set_style_text_font(l, font_20, 0);
+	lv_obj_set_style_text_color(l, C_ACCENT, 0);
+	lv_obj_set_style_pad_top(l, 14, 0);
+	lv_label_set_text(l, s);
+}
+
+static void d_text(const char *s, lv_color_t color)
+{
+	lv_obj_t *l = lv_label_create(s_body);
+	lv_obj_set_width(l, lv_pct(100));
+	lv_obj_set_style_text_font(l, font_17, 0);
+	lv_obj_set_style_text_color(l, color, 0);
+	lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_WRAP);
+	lv_label_set_text(l, s);
+}
+
+/* Label / value row; skipped when the value is empty */
+static void d_kv(const char *label, const char *value)
+{
+	if (!value || !*value) {
+		return;
+	}
+	lv_obj_t *r = lv_obj_create(s_body);
+	lv_obj_remove_style_all(r);
+	lv_obj_set_size(r, lv_pct(100), LV_SIZE_CONTENT);
+	lv_obj_set_style_border_color(r, C_LINE, 0);
+	lv_obj_set_style_border_width(r, 1, 0);
+	lv_obj_set_style_border_side(r, LV_BORDER_SIDE_BOTTOM, 0);
+	lv_obj_set_style_pad_ver(r, 8, 0);
+	passive(r);
+	lv_obj_t *l = text(r, font_17, C_MUTED, 0, 0, label);
+	lv_obj_set_width(l, lv_pct(38));
+	lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_WRAP);
+	lv_obj_t *v = text(r, font_17, C_TEXT, 0, 0, value);
+	lv_obj_set_width(v, lv_pct(60));
+	lv_obj_align(v, LV_ALIGN_TOP_RIGHT, 0, 0);
+	lv_label_set_long_mode(v, LV_LABEL_LONG_MODE_WRAP);
+}
+
+typedef struct {
+	const char *key, *label;
+} kv_t;
+
+static void d_table(const cJSON *obj, const kv_t *t, size_t n)
+{
+	for (size_t i = 0; i < n; i++) {
+		d_kv(t[i].label, jstr(obj, t[i].key));
+	}
+}
+
+static void detail_weather(void)
+{
+	const cJSON *s = doc(SRC_STATUS), *fc = doc(SRC_FORECAST);
+	char a[96], b[160];
+	d_heading("Now (homepi)");
+	static const kv_t now[] = {{"weather_sky", "Sky"},          {"weather_temp", "Temperature"},
+	                           {"weather_rain", "Rain"},        {"weather_rain_hours", "Rain hours"},
+	                           {"weather_wind", "Wind"},        {"weather_sun", "Sunrise – sunset"}};
+	d_table(s, now, sizeof now / sizeof now[0]);
+	if (!fc) {
+		d_text("Forecast not loaded yet.", C_MUTED);
+		return;
+	}
+	const cJSON *h = cJSON_GetObjectItem(fc, "hourly");
+	int i0 = forecast_now_index(fc);
+	if (i0 >= 0) {
+		d_heading("Next 12 hours");
+		int n = cJSON_GetArraySize(cJSON_GetObjectItem(h, "time"));
+		for (int i = i0; i < i0 + 12 && i < n; i++) {
+			snprintf(a, sizeof a, "%.5s", arr_str(h, "time", i) + 11);
+			snprintf(b, sizeof b, "%d° · %s · rain %.0f%% %.1f mm · wind %.0f km/h",
+			         deg(arr_num(h, "temperature_2m", i)), weather_word((int)arr_num(h, "weather_code", i)),
+			         arr_num(h, "precipitation_probability", i), arr_num(h, "precipitation", i),
+			         arr_num(h, "wind_speed_10m", i));
+			d_kv(a, b);
+		}
+	}
+	const cJSON *d = cJSON_GetObjectItem(fc, "daily");
+	int nd = cJSON_GetArraySize(cJSON_GetObjectItem(d, "time"));
+	if (nd > 0) {
+		d_heading("Next days");
+	}
+	for (int i = 0; i < nd; i++) {
+		const char *date = arr_str(d, "time", i); /* 2026-12-11 */
+		struct tm tm = {0};
+		tm.tm_year = atoi(date) - 1900;
+		tm.tm_mon = atoi(date + 5) - 1;
+		tm.tm_mday = atoi(date + 8);
+		mktime(&tm);
+		snprintf(a, sizeof a, "%s %.2s.%.2s", i == 0 ? "Today" : DAYS[tm.tm_wday], date + 8, date + 5);
+		snprintf(b, sizeof b, "%d…%d° · %s · rain %.0f%% %.1f mm · wind %.0f km/h · sun %.5s–%.5s",
+		         deg(arr_num(d, "temperature_2m_min", i)), deg(arr_num(d, "temperature_2m_max", i)),
+		         weather_word((int)arr_num(d, "weather_code", i)), arr_num(d, "precipitation_probability_max", i),
+		         arr_num(d, "precipitation_sum", i), arr_num(d, "wind_speed_10m_max", i),
+		         arr_str(d, "sunrise", i) + 11, arr_str(d, "sunset", i) + 11);
+		d_kv(a, b);
+	}
+	struct tm tm;
+	time_t at = s_docs->ok_at[SRC_FORECAST];
+	localtime_r(&at, &tm);
+	snprintf(b, sizeof b, "Forecast from Open-Meteo, loaded %02d:%02d.", tm.tm_hour, tm.tm_min);
+	d_text(b, C_MUTED);
+}
+
+static int cmp_name(const void *a, const void *b)
+{
+	return strcmp(jstr(*(cJSON *const *)a, "name"), jstr(*(cJSON *const *)b, "name"));
+}
+
+static void detail_pi(void)
+{
+	const cJSON *s = doc(SRC_STATUS), *q = doc(SRC_QUICK), *c = doc(SRC_CONTAINERS);
+	char buf[160];
+	static const kv_t pi[] = {{"temp", "Temperature"},       {"power", "Power"},
+	                          {"uptime", "Uptime"},          {"disk_free", "Free disk space"},
+	                          {"containers", "Containers"},  {"bot", "Pandora bot"},
+	                          {"last_morning", "Last morning message"}, {"updated", "Status written"}};
+	d_table(s, pi, sizeof pi / sizeof pi[0]);
+	const cJSON *stopped = cJSON_GetObjectItem(s, "stopped");
+	if (cJSON_GetArraySize(stopped) > 0) {
+		buf[0] = '\0';
+		const cJSON *it;
+		cJSON_ArrayForEach(it, stopped)
+		{
+			snprintf(buf + strlen(buf), sizeof buf - strlen(buf), "%s%s", *buf ? ", " : "",
+			         cJSON_IsString(it) ? it->valuestring : "?");
+		}
+		d_kv("Stopped", buf);
+	}
+	if (q) {
+		d_heading("CPU and memory (Glances)");
+		d_kv("Model", jstr(q, "cpu_name"));
+		snprintf(buf, sizeof buf, "%.0f %% · %d cores · %.0f of %.0f MHz", jnum(q, "cpu", 0),
+		         (int)jnum(q, "cpu_log_core", 0), jnum(q, "cpu_hz_current", 0) / 1e6, jnum(q, "cpu_hz", 0) / 1e6);
+		d_kv("CPU", buf);
+		snprintf(buf, sizeof buf, "%.1f", jnum(q, "load", 0));
+		d_kv("Load", buf);
+		snprintf(buf, sizeof buf, "%.0f %% · swap %.0f %%", jnum(q, "mem", 0), jnum(q, "swap", 0));
+		d_kv("Memory", buf);
+	}
+	int n = cJSON_GetArraySize(c);
+	if (n > 0) {
+		d_heading("Containers");
+		cJSON **items = malloc(n * sizeof *items);
+		if (!items) {
+			return;
+		}
+		int i = 0;
+		cJSON *it;
+		cJSON_ArrayForEach(it, (cJSON *)c) items[i++] = it;
+		qsort(items, n, sizeof *items, cmp_name);
+		for (i = 0; i < n; i++) {
+			snprintf(buf, sizeof buf, "%s · %.1f%% CPU · up %s", jstr(items[i], "status"),
+			         jnum(items[i], "cpu_percent", 0), jstr(items[i], "uptime"));
+			d_kv(jstr(items[i], "name"), buf);
+		}
+		free(items);
+	}
+}
+
+static void detail_claude(void)
+{
+	static const kv_t t[] = {
+		{"claude_plan", "Plan"},
+		{"claude_5h_left", "Session left"},
+		{"claude_5h_reset", "Session resets"},
+		{"claude_week_left", "Weekly left"},
+		{"claude_week_reset", "Weekly resets"},
+		{"claude_week_pace", "Weekly pace"},
+		{"claude_calls_today", "Pandora calls today"},
+		{"claude_tokens_today", "Pandora tokens today"},
+		{"claude_cost_today", "Pandora cost today"},
+		{"claude_calls_week", "Pandora calls this week"},
+		{"claude_cost_month", "Pandora cost this month"},
+		{"claude_mac_today", "Mac today"},
+		{"claude_mac_30d", "Mac last 30 days"},
+		{"claude_mac_updated", "Mac usage updated"},
+		{"claude_top_model", "Top model"},
+		{"claude_limits_updated", "Limits updated"},
+	};
+	d_table(doc(SRC_STATUS), t, sizeof t / sizeof t[0]);
+}
+
+static const kv_t RECEIPTS_KV[] = {{"month", "This month"}, {"waiting", "Waiting"},       {"last", "Last receipt"},
+                                   {"documents", "Documents"}, {"bank_sync", "Bank sync"}, {"updated", "Updated"}};
+
+static void detail_budget(void)
+{
+	static const kv_t t[] = {
+		{"balance", "Balance"},          {"month_in", "In this month"},   {"month_out", "Out this month"},
+		{"month_saved", "Saved this month"}, {"last_month_out", "Out last month"}, {"avg_out_3m", "Average out (3 months)"},
+		{"top_month", "Top categories"}, {"uncategorized", "Uncategorized"}, {"updated", "Updated"},
+	};
+	d_table(doc(SRC_FINANCE), t, sizeof t / sizeof t[0]);
+	d_heading("Receipts");
+	d_table(doc(SRC_RECEIPTS), RECEIPTS_KV, sizeof RECEIPTS_KV / sizeof RECEIPTS_KV[0]);
+}
+
+static int cmp_added_desc(const void *a, const void *b)
+{
+	return strcmp(jstr(*(cJSON *const *)b, "added"), jstr(*(cJSON *const *)a, "added"));
+}
+
+static void song_meta(const cJSON *s, char *out, size_t size, bool long_form)
+{
+	const char *added = jstr(s, "added");
+	int secs = (int)jnum(s, "seconds", 0);
+	char day[8] = "";
+	if (strlen(added) >= 10) {
+		snprintf(day, sizeof day, "%.2s.%.2s", added + 8, added + 5);
+	}
+	if (long_form) {
+		snprintf(out, size, "added %s · %d:%02d · %.0f notes · %s", day, secs / 60, secs % 60, jnum(s, "notes", 0),
+		         jstr(s, "source"));
+	} else {
+		snprintf(out, size, "%s · %d:%02d · %s", day, secs / 60, secs % 60, jstr(s, "source"));
+	}
+}
+
+/* Songs newest first; caller frees */
+static cJSON **sorted_songs(int *n_out)
+{
+	const cJSON *songs = doc(SRC_SONGS);
+	int n = cJSON_GetArraySize(songs);
+	*n_out = 0;
+	if (n == 0) {
+		return NULL;
+	}
+	cJSON **items = malloc(n * sizeof *items);
+	if (!items) {
+		return NULL;
+	}
+	int i = 0;
+	cJSON *it;
+	cJSON_ArrayForEach(it, (cJSON *)songs) items[i++] = it;
+	qsort(items, n, sizeof *items, cmp_added_desc);
+	*n_out = n;
+	return items;
+}
+
+static void detail_piano(void)
+{
+	int n;
+	cJSON **songs = sorted_songs(&n);
+	char meta[96];
+	for (int i = 0; i < n; i++) {
+		song_meta(songs[i], meta, sizeof meta, true);
+		d_kv(jstr(songs[i], "title"), meta);
+	}
+	free(songs);
+	if (n == 0) {
+		d_text("No songs.", C_MUTED);
+	}
+}
+
+static void detail_pandora(void)
+{
+	static const kv_t t[] = {
+		{"bot", "Bot"},
+		{"sent_today", "Sent today"},
+		{"sent_week", "Sent this week"},
+		{"sent_total", "Sent in total"},
+		{"messages_today", "Messages received today"},
+		{"messages_week", "Messages this week"},
+		{"messages_total", "Messages in total"},
+		{"reminders", "Reminders set"},
+		{"users_today", "Users today"},
+		{"users_allowed", "Users allowed"},
+		{"users_pending", "Users waiting"},
+		{"last_activity", "Last activity"},
+		{"last_morning", "Last morning message"},
+	};
+	d_table(doc(SRC_STATUS), t, sizeof t / sizeof t[0]);
+}
+
+static void detail_lotto(void)
+{
+	static const kv_t t[] = {
+		{"last_draw", "Last draw"},  {"plus", "Lotto Plus"},          {"prizes", "Prizes"},
+		{"my_sets", "My numbers"},   {"my_won", "My winnings"},       {"next_lotto", "Next Lotto"},
+		{"next_euro", "Next Eurojackpot"}, {"spent_month", "Spent this month"}, {"updated", "Updated"},
+	};
+	d_table(doc(SRC_LOTTO), t, sizeof t / sizeof t[0]);
+}
+
+static void detail_devices(void)
+{
+	const cJSON *d = doc(SRC_DEVICES);
+	char buf[96];
+	snprintf(buf, sizeof buf, "%s, scanned %s", jstr(d, "count"), jstr(d, "updated"));
+	d_kv("Online", buf);
+	const cJSON *it;
+	bool first = true;
+	cJSON_ArrayForEach(it, cJSON_GetObjectItem(d, "devices"))
+	{
+		if (first) { /* summary row */
+			first = false;
+			continue;
+		}
+		snprintf(buf, sizeof buf, "%s  %s", jstr(it, "ip"), jstr(it, "mac"));
+		d_kv(jstr(it, "name"), buf);
+	}
+}
+
+static void detail_diet(void)
+{
+	const cJSON *d = doc(SRC_DIET);
+	if (!d) {
+		d_text("No menu: the Pi does not publish diet.json yet.", C_MUTED);
+		return;
+	}
+	char buf[200];
+	const cJSON *day;
+	cJSON_ArrayForEach(day, cJSON_GetObjectItem(d, "days"))
+	{
+		day_title(day, buf, sizeof buf);
+		d_heading(buf);
+		const cJSON *m;
+		cJSON_ArrayForEach(m, cJSON_GetObjectItem(day, "meals"))
+		{
+			const char *status = meal_status_text(jstr(m, "status"));
+			snprintf(buf, sizeof buf, "%s %s%s%s", jstr(m, "time"), jstr(m, "meal"), *status ? " · " : "", status);
+			char val[320];
+			const char *thermo = strcmp(jstr(m, "thermo"), "WARM") == 0   ? " · heat up"
+			                     : strcmp(jstr(m, "thermo"), "COLD") == 0 ? " · cold"
+			                                                               : "";
+			if (jnum(m, "kcal", 0) > 0) {
+				snprintf(val, sizeof val, "%s\n%.0f kcal · protein %.0f g · fat %.0f g · carbs %.0f g%s",
+				         jstr(m, "name"), jnum(m, "kcal", 0), jnum(m, "protein", 0), jnum(m, "fat", 0),
+				         jnum(m, "carbs", 0), thermo);
+			} else {
+				snprintf(val, sizeof val, "%s", *jstr(m, "name") ? jstr(m, "name") : "(dish unknown)");
+			}
+			d_kv(buf, val);
+		}
+	}
+	snprintf(buf, sizeof buf, "Catering until %s. Mark meals as eaten in Telegram (Pandora).", jstr(d, "end"));
+	d_text(buf, C_MUTED);
+}
+
+static void detail_device(void)
+{
+	char buf[160];
+	struct tm tm;
+	if (time_ok(&tm)) {
+		strftime(buf, sizeof buf, "%Y-%m-%d %H:%M:%S (synced over NTP)", &tm);
+	} else {
+		snprintf(buf, sizeof buf, "not synced yet");
+	}
+	d_kv("Time", buf);
+	const char *states[] = {"off", "not set up (secrets.h)", "connecting", "connected", "Wi-Fi chip error"};
+	d_kv("Wi-Fi", states[tab5_wifi_state()]);
+	esp_netif_ip_info_t ip;
+	esp_netif_t *sta = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+	if (sta && esp_netif_get_ip_info(sta, &ip) == ESP_OK && ip.ip.addr) {
+		snprintf(buf, sizeof buf, IPSTR " (remote: http://" IPSTR "/)", IP2STR(&ip.ip), IP2STR(&ip.ip));
+		d_kv("Address", buf);
+	}
+	wifi_ap_record_t ap;
+	if (tab5_wifi_state() == WIFI_STATE_CONNECTED && esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+		snprintf(buf, sizeof buf, "%d dBm, channel %d", ap.rssi, ap.primary);
+		d_kv("Signal", buf);
+	}
+	const esp_app_desc_t *app = esp_app_get_description();
+	snprintf(buf, sizeof buf, "%s, built %s %s", app->version, app->date, app->time);
+	d_kv("Firmware", buf);
+	int64_t up = esp_timer_get_time() / 1000000;
+	snprintf(buf, sizeof buf, "%lldd %lldh %lldm", up / 86400, up / 3600 % 24, up / 60 % 60);
+	d_kv("Uptime", buf);
+	snprintf(buf, sizeof buf, "%u KB free, internal %u KB", (unsigned)(esp_get_free_heap_size() / 1024),
+	         (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
+	d_kv("Memory", buf);
+	float x, y, z;
+	orient_accel(&x, &y, &z);
+	snprintf(buf, sizeof buf, "%d° %s · accel %.2f %.2f %.2f g", s_rot, s_forced >= 0 ? "(forced)" : "(auto)", x, y,
+	         z);
+	d_kv("Rotation", buf);
+}
+
+static void detail_sources(void)
+{
+	char buf[96];
+	for (int i = 0; i < SRC_COUNT; i++) {
+		struct tm tm;
+		localtime_r(&s_docs->ok_at[i], &tm);
+		if (!s_docs->ok_at[i]) {
+			snprintf(buf, sizeof buf, s_docs->failed[i] ? "failing, never loaded" : "not loaded yet");
+		} else if (s_docs->failed[i]) {
+			snprintf(buf, sizeof buf, "failing, last good %02d:%02d", tm.tm_hour, tm.tm_min);
+		} else {
+			snprintf(buf, sizeof buf, "ok, %02d:%02d:%02d", tm.tm_hour, tm.tm_min, tm.tm_sec);
+		}
+		d_kv(HOMEPI_SRC_NAME[i], buf);
+	}
+	snprintf(buf, sizeof buf, "Every %d s from %s; forecast every %d min.", REFRESH_SECONDS, HOMEPI_HOST,
+	         FORECAST_SECONDS / 60);
+	d_text(buf, C_MUTED);
+}
+
+static const char *const DETAIL_TITLE[] = {
+	[DET_DEVICE] = "This Tab5",     [DET_SOURCES] = "Data from homepi", [DET_WEATHER] = "Weather",
+	[DET_PI] = "Raspberry Pi",      [DET_CLAUDE] = "Claude",            [DET_BUDGET] = "Budget",
+	[DET_PIANO] = "Piano songs",    [DET_PANDORA] = "Pandora",          [DET_LOTTO] = "Lotto",
+	[DET_RECEIPTS] = "Receipts",    [DET_DEVICES] = "Devices on the LAN", [DET_DIET] = "Diet",
+};
+
+static void open_detail(detail_t d)
+{
+	close_detail(NULL);
+	int W = lv_display_get_horizontal_resolution(s_disp), H = lv_display_get_vertical_resolution(s_disp);
+	s_detail = d;
+
+	s_overlay = lv_obj_create(lv_screen_active());
+	lv_obj_remove_style_all(s_overlay);
+	lv_obj_set_size(s_overlay, W, H);
+	lv_obj_set_style_bg_color(s_overlay, lv_color_black(), 0);
+	lv_obj_set_style_bg_opa(s_overlay, LV_OPA_60, 0);
+	lv_obj_remove_flag(s_overlay, LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_add_event_cb(s_overlay, close_detail, LV_EVENT_CLICKED, NULL);
+
+	int pw = W > H ? W - 200 : W - 60, ph = W > H ? H - 80 : H - 220;
+	lv_obj_t *panel = lv_obj_create(s_overlay);
+	lv_obj_remove_style_all(panel);
+	lv_obj_set_size(panel, pw, ph);
+	lv_obj_center(panel);
+	lv_obj_set_style_bg_color(panel, C_PANEL, 0);
+	lv_obj_set_style_bg_opa(panel, LV_OPA_COVER, 0);
+	lv_obj_set_style_radius(panel, 18, 0);
+	lv_obj_set_style_border_color(panel, C_LINE, 0);
+	lv_obj_set_style_border_width(panel, 1, 0);
+	lv_obj_remove_flag(panel, LV_OBJ_FLAG_SCROLLABLE); /* clickable: taps inside do not close it */
+
+	text(panel, font_26, C_TEXT, 28, 22, DETAIL_TITLE[d]);
+	lv_obj_t *x = lv_obj_create(panel);
+	lv_obj_remove_style_all(x);
+	lv_obj_set_size(x, 64, 64);
+	lv_obj_align(x, LV_ALIGN_TOP_RIGHT, -10, 8);
+	lv_obj_set_style_radius(x, 32, 0);
+	lv_obj_set_style_bg_color(x, C_PANEL2, 0);
+	lv_obj_set_style_bg_color(x, C_LINE, LV_STATE_PRESSED);
+	lv_obj_set_style_bg_opa(x, LV_OPA_COVER, 0);
+	lv_obj_t *xl = text(x, font_34, C_TEXT, 0, 0, "×");
+	lv_obj_center(xl);
+	lv_obj_add_event_cb(x, close_detail, LV_EVENT_CLICKED, NULL);
+
+	s_body = lv_obj_create(panel);
+	lv_obj_remove_style_all(s_body);
+	lv_obj_set_pos(s_body, 28, 82);
+	lv_obj_set_size(s_body, pw - 56, ph - 100);
+	lv_obj_set_flex_flow(s_body, LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_style_pad_row(s_body, 2, 0);
+	lv_obj_set_scroll_dir(s_body, LV_DIR_VER);
+	lv_obj_remove_flag(s_body, LV_OBJ_FLAG_CLICKABLE);
+
+	switch (d) {
+	case DET_DEVICE: detail_device(); break;
+	case DET_SOURCES: detail_sources(); break;
+	case DET_WEATHER: detail_weather(); break;
+	case DET_PI: detail_pi(); break;
+	case DET_CLAUDE: detail_claude(); break;
+	case DET_BUDGET: detail_budget(); break;
+	case DET_PIANO: detail_piano(); break;
+	case DET_PANDORA: detail_pandora(); break;
+	case DET_LOTTO: detail_lotto(); break;
+	case DET_RECEIPTS:
+		d_table(doc(SRC_RECEIPTS), RECEIPTS_KV, sizeof RECEIPTS_KV / sizeof RECEIPTS_KV[0]);
+		break;
+	case DET_DEVICES: detail_devices(); break;
+	case DET_DIET: detail_diet(); break;
+	default: break;
+	}
+	ESP_LOGI(TAG, "opened details: %s", DETAIL_TITLE[d]);
+}
+
+/* ======================= layout ======================= */
+
+static void build(void)
+{
+	lv_obj_t *scr = lv_screen_active();
+	lv_obj_clean(scr);
+	s_overlay = NULL;
+	memset(&ui, 0, sizeof ui);
+	int W = lv_display_get_horizontal_resolution(s_disp), H = lv_display_get_vertical_resolution(s_disp);
+	ui.landscape = W > H;
+	lv_obj_set_style_bg_color(scr, C_BG, 0);
+	lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
+	lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+
+	s_content = lv_obj_create(scr);
+	lv_obj_remove_style_all(s_content);
+	lv_obj_set_pos(s_content, 0, HEADER_H);
+	lv_obj_set_size(s_content, W, H - HEADER_H);
+	lv_obj_set_scroll_dir(s_content, LV_DIR_VER);
+	lv_obj_set_scrollbar_mode(s_content, LV_SCROLLBAR_MODE_ACTIVE);
+	lv_obj_remove_flag(s_content, LV_OBJ_FLAG_CLICKABLE);
+	lv_obj_set_style_pad_bottom(s_content, 24, 0); /* room below the last tile when scrolled down */
+	build_header(W);
+
+	lv_obj_t *c = s_content;
+	int x0 = MARGIN, y0 = 18, cw = W - 2 * MARGIN, pills_y;
+	if (ui.landscape) {
+		int col = (cw - 2 * GAP) / 3, x1 = x0 + col + GAP, x2 = x1 + col + GAP;
+		build_clock(c, x0, y0, col, 236);
+		build_weather(c, x0, y0 + 252, col, 300);
+		build_pi(c, x1, y0, col, 285);
+		build_meals(c, x2, y0, col, 285);
+		build_budget(c, x1, y0 + 301, col, 251);
+		build_piano(c, x2, y0 + 301, col, 251);
+		pills_y = y0 + 568;
+	} else {
+		int col = (cw - GAP) / 2, x1 = x0 + col + GAP;
+		build_clock(c, x0, y0, cw, 236);
+		build_weather(c, x0, y0 + 252, cw, 220);
+		build_pi(c, x0, y0 + 488, col, 285);
+		build_meals(c, x1, y0 + 488, col, 285);
+		build_budget(c, x0, y0 + 789, col, 251);
+		build_piano(c, x1, y0 + 789, col, 251);
+		pills_y = y0 + 1056;
+	}
+	lv_obj_t *pills = build_pills(c, x0, pills_y, cw);
+	lv_obj_update_layout(c);
+	int pills_h = lv_obj_get_height(pills);
+	ui.diet_x = x0;
+	ui.diet_y = pills_y + pills_h + GAP;
+	ui.diet_w = cw;
+	ui.diet_card = tile(c, x0, ui.diet_y, cw, 100, DET_DIET);
+}
+
+/* ======================= refresh ======================= */
+
+static void refresh_tiles(void)
+{
+	char buf[200];
+	const cJSON *s = doc(SRC_STATUS);
+	if (s) {
+		set(ui.containers, jstr(s, "containers"));
+		set_dot(ui.containers_dot, cJSON_GetArraySize(cJSON_GetObjectItem(s, "stopped")) > 0 ? C_BAD : C_OK);
+		snprintf(buf, sizeof buf, "updated %s", jstr(s, "updated"));
+		set(ui.updated, buf);
+
+		const char *sky = jstr(s, "weather_sky");
+		lv_label_set_text(ui.weather_icon, weather_symbol(sky));
+		strlcpy(buf, jstr(s, "weather_temp"), sizeof buf); /* "0–3 °C (14:00: 2°)" */
+		char detail[64] = "";
+		char *paren = strstr(buf, " (");
+		if (paren) {
+			*paren = '\0';
+			strlcpy(detail, paren + 2, sizeof detail);
+			char *close = strrchr(detail, ')');
+			if (close) *close = '\0';
+		}
+		set(ui.weather_temp, buf);
+		snprintf(buf, sizeof buf, "%s%s%s", sky, *detail ? " · " : "", detail);
+		set(ui.weather_sub, buf);
+		set(ui.rain, jstr(s, "weather_rain"));
+		set(ui.rain_hours, jstr(s, "weather_rain_hours"));
+		set(ui.wind, jstr(s, "weather_wind"));
+		set(ui.sun, jstr(s, "weather_sun"));
+
+		snprintf(buf, sizeof buf, "up %s", jstr(s, "uptime")); /* keep "2 weeks, 6 days" */
+		char *comma = strchr(buf, ',');
+		if (comma && (comma = strchr(comma + 1, ','))) *comma = '\0';
+		set(ui.uptime, buf);
+		double t = jnum(s, "temp", 0);
+		lv_label_set_text_fmt(ui.temp, "%.0f °C", t);
+		lv_bar_set_value(ui.temp_bar, (int)(t * 100 / 85), LV_ANIM_OFF);
+		lv_obj_set_style_bg_color(ui.temp_bar, t < 60 ? C_OK : t < 70 ? C_WARN : C_BAD, LV_PART_INDICATOR);
+		set(ui.disk, jstr(s, "disk_free"));
+		set(ui.power, jstr(s, "power"));
+		lv_obj_set_style_text_color(ui.power, strcmp(jstr(s, "power"), "OK") == 0 ? C_OK : C_BAD, 0);
+
+		snprintf(buf, sizeof buf, "Claude · session %s · week %s", jstr(s, "claude_5h_left"),
+		         jstr(s, "claude_week_left"));
+		set(ui.claude, buf);
+
+		int sent = (int)jnum(s, "sent_today", 0), rem = (int)jnum(s, "reminders", 0);
+		snprintf(buf, sizeof buf, "Pandora · %d sent today", sent);
+		if (rem > 0) {
+			snprintf(buf + strlen(buf), sizeof buf - strlen(buf), " · %d reminder%s", rem, rem == 1 ? "" : "s");
+		}
+		set(ui.pandora, buf);
+	}
+
+	const cJSON *q = doc(SRC_QUICK);
+	if (q) {
+		lv_bar_set_value(ui.cpu_bar, (int)jnum(q, "cpu", 0), LV_ANIM_OFF);
+		lv_label_set_text_fmt(ui.cpu, "%.0f %%", jnum(q, "cpu", 0));
+		lv_bar_set_value(ui.mem_bar, (int)jnum(q, "mem", 0), LV_ANIM_OFF);
+		lv_label_set_text_fmt(ui.mem, "%.0f %%", jnum(q, "mem", 0));
+	}
+
+	const cJSON *fc = doc(SRC_FORECAST);
+	int i0 = forecast_now_index(fc);
+	if (i0 >= 0) {
+		const cJSON *h = cJSON_GetObjectItem(fc, "hourly");
+		buf[0] = '\0';
+		for (int i = i0 + 1; i <= i0 + 4; i++) {
+			snprintf(buf + strlen(buf), sizeof buf - strlen(buf), "%s%.5s %d°", i > i0 + 1 ? " · " : "",
+			         arr_str(h, "time", i) + 11, deg(arr_num(h, "temperature_2m", i)));
+		}
+		set(ui.hours, buf);
+	}
+
+	const cJSON *f = doc(SRC_FINANCE);
+	if (f) {
+		struct tm tm;
+		if (time_ok(&tm)) {
+			snprintf(buf, sizeof buf, "BUDGET · %s", MONTHS[tm.tm_mon]);
+			for (char *p = buf; *p; p++) *p = toupper((unsigned char)*p);
+			set(ui.budget_title, buf);
+		}
+		set(ui.fin_updated, jstr(f, "updated"));
+		set(ui.month_out, jstr(f, "month_out"));
+		set(ui.top_month, jstr(f, "top_month"));
+		set(ui.last_month, jstr(f, "last_month_out"));
+		if (s_show_balance) {
+			set(ui.balance, jstr(f, "balance"));
+		}
+	}
+
+	const cJSON *l = doc(SRC_LOTTO);
+	if (l) {
+		strlcpy(buf, jstr(l, "next_lotto"), sizeof buf);
+		char *paren = strstr(buf, " (");
+		if (paren) *paren = '\0';
+		char line[224];
+		snprintf(line, sizeof line, "Lotto · %s", buf);
+		set(ui.lotto, line);
+	}
+	const cJSON *r = doc(SRC_RECEIPTS);
+	if (r) {
+		snprintf(buf, sizeof buf, "Receipts · waiting: %s", jstr(r, "waiting"));
+		set(ui.receipts, buf);
+	}
+	const cJSON *dv = doc(SRC_DEVICES);
+	if (dv) {
+		snprintf(buf, sizeof buf, "%s devices online", jstr(dv, "count"));
+		set(ui.devices, buf);
+	}
+
+	int n;
+	cJSON **songs = sorted_songs(&n);
+	if (doc(SRC_SONGS)) {
+		lv_label_set_text_fmt(ui.song_count, "%d songs", n);
+	}
+	for (int i = 0; i < 3; i++) {
+		lv_label_set_text(ui.song_title[i], i < n ? jstr(songs[i], "title") : "");
+		if (i < n) {
+			song_meta(songs[i], buf, sizeof buf, false);
+		}
+		lv_label_set_text(ui.song_meta[i], i < n ? buf : "");
+	}
+	free(songs);
+
+	/* Meals tile: today until everything is eaten, then the next catering day */
+	const cJSON *d = doc(SRC_DIET), *show = NULL, *day;
+	cJSON_ArrayForEach(day, cJSON_GetObjectItem(d, "days"))
+	{
+		const cJSON *m;
+		bool open = false;
+		cJSON_ArrayForEach(m, cJSON_GetObjectItem(day, "meals")) open |= strcmp(jstr(m, "status"), "done") != 0;
+		if (!show && open && cJSON_IsTrue(cJSON_GetObjectItem(day, "catering"))) {
+			show = day;
+		}
+	}
+	if (!d) {
+		set(ui.meals_title, "MEALS");
+		lv_label_set_text(ui.meal_name[0], "No menu yet");
+	} else if (!show) {
+		set(ui.meals_title, "MEALS");
+		lv_label_set_text(ui.meal_name[0], "All eaten, no catering next");
+	} else {
+		bool today = cJSON_IsTrue(cJSON_GetObjectItem(show, "today"));
+		snprintf(buf, sizeof buf, "MEALS · %s", today ? "TODAY" : jstr(show, "date"));
+		set(ui.meals_title, buf);
+		snprintf(buf, sizeof buf, "%.0f kcal", jnum(show, "kcal", 0));
+		set(ui.meals_kcal, buf);
+		int i = 0;
+		const cJSON *m;
+		cJSON_ArrayForEach(m, cJSON_GetObjectItem(show, "meals"))
+		{
+			if (i >= 3) break;
+			const char *st = jstr(m, "status");
+			set_dot(ui.meal_dot[i], meal_color(st));
+			snprintf(buf, sizeof buf, "%s · %s · %.0f kcal", jstr(m, "time"), jstr(m, "meal"), jnum(m, "kcal", 0));
+			lv_label_set_text(ui.meal_line[i], buf);
+			lv_label_set_text(ui.meal_state[i], meal_status_text(st));
+			lv_obj_set_style_text_color(ui.meal_state[i], meal_color(st), 0);
+			lv_label_set_text(ui.meal_name[i], *jstr(m, "name") ? jstr(m, "name") : "(dish unknown)");
+			lv_obj_set_style_text_color(ui.meal_name[i], strcmp(st, "done") == 0 ? C_MUTED : C_TEXT, 0);
+			i++;
+		}
+	}
+	fill_diet();
+}
+
+/* ======================= clock, rotation, remote ======================= */
+
+static void apply_rotation(int deg)
+{
+	static const lv_display_rotation_t rot[] = {LV_DISPLAY_ROTATION_0, LV_DISPLAY_ROTATION_90,
+	                                            LV_DISPLAY_ROTATION_180, LV_DISPLAY_ROTATION_270};
+	detail_t open = s_detail;
+	s_rot = deg;
+	lv_display_set_rotation(s_disp, rot[deg / 90]);
+	build();
+	refresh_tiles();
+	if (open != DET_NONE) {
+		open_detail(open);
+	}
+	ESP_LOGI(TAG, "screen rotated to %d°", deg);
+}
+
+static void tick(lv_timer_t *t)
+{
+	int want = s_forced >= 0 ? s_forced : orient_rotation();
+	if (want >= 0 && want != s_rot) {
+		apply_rotation(want);
+	}
+	if (s_scroll_req >= 0) {
+		lv_obj_scroll_to_y(s_content, s_scroll_req, LV_ANIM_ON);
+		s_scroll_req = -1;
+	}
+
+	struct tm tm;
+	if (time_ok(&tm)) {
+		lv_label_set_text_fmt(ui.clock, "%02d:%02d", tm.tm_hour, tm.tm_min);
+		lv_label_set_text_fmt(ui.date, "%s, %d %s", DAYS[tm.tm_wday], tm.tm_mday, MONTHS[tm.tm_mon]);
+		int want_b = (tm.tm_hour >= NIGHT_FROM_HOUR || tm.tm_hour < NIGHT_TO_HOUR) ? BRIGHTNESS_NIGHT : BRIGHTNESS_DAY;
+		if (want_b != s_brightness) {
+			bsp_display_brightness_set(want_b);
+			s_brightness = want_b;
+		}
+	}
+
+	switch (tab5_wifi_state()) {
+	case WIFI_STATE_CONNECTED: set_dot(ui.wifi_dot, C_OK); lv_label_set_text(ui.wifi, "Wi-Fi"); break;
+	case WIFI_STATE_CONNECTING: set_dot(ui.wifi_dot, C_WARN); lv_label_set_text(ui.wifi, "Wi-Fi…"); break;
+	case WIFI_STATE_NOT_SET_UP: set_dot(ui.wifi_dot, C_BAD); lv_label_set_text(ui.wifi, "Wi-Fi not set up"); break;
+	case WIFI_STATE_FAILED: set_dot(ui.wifi_dot, C_BAD); lv_label_set_text(ui.wifi, "Wi-Fi chip error"); break;
+	default: set_dot(ui.wifi_dot, C_MUTED); lv_label_set_text(ui.wifi, "Wi-Fi off");
+	}
+
+	time_t now = time(NULL), at = s_docs->ok_at[SRC_STATUS];
+	if (!at) {
+		set_dot(ui.pi_dot, C_WARN);
+		lv_label_set_text(ui.pi, "homepi…");
+	} else if (now - at <= 3 * REFRESH_SECONDS) {
+		set_dot(ui.pi_dot, C_OK);
+		lv_label_set_text(ui.pi, "homepi");
+	} else {
+		set_dot(ui.pi_dot, C_BAD);
+		lv_label_set_text(ui.pi, "homepi offline");
+	}
+}
+
+/* Touch reports panel (portrait) coordinates; LVGL turns them with the display rotation itself.
+ * This wrapper only logs presses, which helps when checking taps remotely. */
+static lv_indev_read_cb_t s_touch_read;
+
+static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
+{
+	static lv_indev_state_t last;
+	s_touch_read(indev, data);
+	if (data->state == LV_INDEV_STATE_PRESSED && last != LV_INDEV_STATE_PRESSED) {
+		ESP_LOGI(TAG, "touch at panel %d,%d", (int)data->point.x, (int)data->point.y);
+	}
+	last = data->state;
+}
+
+/* Simulated taps from /tap */
+static volatile int s_tap_x, s_tap_y, s_tap_reads;
+
+static void vtap_read(lv_indev_t *indev, lv_indev_data_t *data)
+{
+	/* /tap gives screen coordinates as shown; LVGL expects panel coordinates and rotates them */
+	const int pw = BSP_LCD_H_RES, ph = BSP_LCD_V_RES; /* 720 x 1280 */
+	int x = s_tap_x, y = s_tap_y;
+	switch (s_rot) {
+	case 90: data->point.x = y; data->point.y = ph - 1 - x; break;
+	case 180: data->point.x = pw - 1 - x; data->point.y = ph - 1 - y; break;
+	case 270: data->point.x = pw - 1 - y; data->point.y = x; break;
+	default: data->point.x = x; data->point.y = y;
+	}
+	if (s_tap_reads > 0) {
+		data->state = LV_INDEV_STATE_PRESSED;
+		if (s_tap_reads == 3) {
+			ESP_LOGI(TAG, "simulated tap at %d,%d", s_tap_x, s_tap_y);
+		}
+		s_tap_reads--;
+	} else {
+		data->state = LV_INDEV_STATE_RELEASED;
+	}
+}
+
+void ui_tap(int x, int y)
+{
+	s_tap_x = x;
+	s_tap_y = y;
+	s_tap_reads = 3;
+}
+
+void ui_scroll_to(int y)
+{
+	s_scroll_req = y < 0 ? 0 : y;
+}
+
+void ui_force_rotation(int deg)
+{
+	s_forced = deg;
+}
+
+int ui_rotation_deg(void)
+{
+	return s_rot;
+}
+
+bool ui_rotation_forced(void)
+{
+	return s_forced >= 0;
+}
+
+void ui_init(lv_display_t *disp, homepi_docs_t *docs)
+{
+	s_disp = disp;
+	s_docs = docs;
+
+	lv_indev_t *touch = bsp_display_get_input_dev();
+	if (touch) {
+		s_touch_read = lv_indev_get_read_cb(touch);
+		lv_indev_set_read_cb(touch, touch_read);
+	}
+	lv_indev_t *vtap = lv_indev_create();
+	lv_indev_set_type(vtap, LV_INDEV_TYPE_POINTER);
+	lv_indev_set_read_cb(vtap, vtap_read);
+	lv_indev_set_display(vtap, disp);
+
+	apply_rotation(s_rot);
+	lv_timer_create(tick, 500, NULL);
+	tick(NULL);
+}
+
+void ui_refresh(void)
+{
+	refresh_tiles();
+}

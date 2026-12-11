@@ -15,21 +15,32 @@ idf.py build
 idf.py -p COM3 flash monitor   # Tab5 USB-C; COM3 on the user's Windows PC
 ```
 
-`idf.py monitor` needs a real terminal. To read logs from a tool, open the port with pyserial
-(115200; an RTS pulse resets the chip). CI (`.github/workflows/firmware.yml`) builds every push that
-touches `firmware/`; run a local build before pushing.
+Prefer updating over Wi-Fi: `python scripts/ota.py tab5.local` (reads OTA_TOKEN from secrets.h,
+never prints it). Check results remotely: `GET /log`, `GET /screenshot` (BMP, half size),
+`POST /tap?x=&y=` in screen coordinates, `POST /rotate?deg=`; see README. USB (`idf.py -p COM3 flash`)
+is only needed when the partition table changes or OTA is broken. `idf.py monitor` needs a real
+terminal; from a tool, read COM3 with pyserial from the ESP-IDF Python (115200; RTS pulse resets).
+After creating secrets.h for the first time run `idf.py reconfigure` (ccache and __has_include).
+
+CI (`.github/workflows/firmware.yml`) builds every push that touches `firmware/`; run a local build
+before pushing.
 
 ## Layout
 
-- `firmware/main/main.c`: display start (BSP, rotated to 1280x720 landscape), Wi-Fi, refresh task
+- `firmware/main/main.c`: display start (BSP, buffers in PSRAM), Wi-Fi, refresh task, OTA rollback check
 - `wifi.c`: station mode through the ESP32-C6 (`esp_wifi_remote` + `esp_hosted` 1.4.x over SDIO);
   functions are `tab5_wifi_*` because esp_hosted already exports `wifi_start`
-- `homepi.c`: fetches and parses the Pi's JSON files into `homepi_data_t`
-- `ui_home.c`: the LVGL screen, after `docs/home.png`; `fonts.c`: Tiny TTF fonts
+- `homepi.c`: fetches every source into whole cJSON documents (`homepi_docs_t`), strips emoji
+- `ui.c`: tiles, layouts for landscape/portrait, details panels, rotation, simulated taps; after `docs/home.png`
+- `remote.c`: web server (info, log, screenshot, tap, scroll, rotate, OTA); `orient.c`: BMI270 orientation
+- `fonts.c`: Tiny TTF fonts
 - `config.h`: non-secret settings; `secrets.h` (ignored) holds Wi-Fi
 
 ## Rules
 
+- Internal RAM is scarce (Wi-Fi/SDIO need it): keep big buffers in PSRAM. It once ran out during a
+  screenshot and killed networking; `GET /` shows free internal RAM.
+- LVGL rotates touch points itself (`lv_display_rotate_point`); do not transform them again.
 - Hold the LVGL lock (`bsp_display_lock`) around every `lv_*` call outside LVGL timers/events.
 - Montserrat has no emoji: `homepi.c` strips emoji and symbols from the Pi's strings.
 - Never commit `secrets.h`, flash dumps (`*.bin`) or tokens. The repo is meant to be public-safe:

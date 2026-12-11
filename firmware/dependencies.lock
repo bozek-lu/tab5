@@ -10,7 +10,7 @@ dependencies:
       require: public
       version: ^0.1.4
     source:
-      registry_url: https://components.espressif.com
+      registry_url: https://components.espressif.com/
       type: service
     version: 1.1.0
   espressif/cmake_utilities:
@@ -468,10 +468,11 @@ dependencies:
       type: service
     version: 9.5.0
 direct_dependencies:
+- espressif/bmi270
 - espressif/esp_hosted
 - espressif/esp_wifi_remote
 - espressif/m5stack_tab5
 - idf
-manifest_hash: d9d2e2eca35d4e89f2ca5e87ddd0db58fd5d43c73c5a5a0636455a0bff2d2a3e
+manifest_hash: 6ef81cec552a07c2629d41753333d6bc5b728671b5573a95746a2994421b9b9c
 target: esp32p4
 version: 2.0.0

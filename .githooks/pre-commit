@@ -1,5 +1,13 @@
 #!/bin/sh
 # Blocks commits that contain secrets. Enabled with: git config core.hooksPath .githooks
+
+# Wi-Fi credentials: secrets.h is git-ignored, but `git add -f` would still stage it
+if git diff --cached --name-only --diff-filter=ACMR | grep -E '(^|/)secrets\.h$' >/dev/null; then
+	echo "pre-commit: secrets.h is staged; it holds Wi-Fi credentials and must never be committed." >&2
+	echo "            run: git rm --cached <path>/secrets.h" >&2
+	exit 1
+fi
+
 if ! command -v gitleaks >/dev/null 2>&1; then
 	echo "pre-commit: gitleaks not installed (brew install gitleaks, or winget/scoop on Windows); refusing to commit." >&2
 	exit 1

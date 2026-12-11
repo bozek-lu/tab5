@@ -1,5 +1,12 @@
 idf_component_register(
-    SRCS "main.c" "wifi.c" "homepi.c" "fonts.c" "ui_home.c"
+    SRCS "main.c" "wifi.c" "homepi.c" "fonts.c" "ui.c" "remote.c" "orient.c"
     INCLUDE_DIRS "."
-    REQUIRES esp_wifi esp_netif esp_event esp_http_client nvs_flash json
+    REQUIRES esp_wifi esp_netif esp_event esp_http_client esp_http_server esp_app_format app_update
+             esp_timer nvs_flash json mbedtls
     EMBED_FILES "fonts/Montserrat-Medium.ttf" "fonts/DejaVuSans.ttf")
+
+# Wi-Fi credentials from the git-ignored secrets.h. A compile flag (not __has_include) so ccache
+# notices; after creating secrets.h for the first time run `idf.py reconfigure` once.
+if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/secrets.h")
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE TAB5_HAVE_SECRETS=1)
+endif()

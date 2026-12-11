@@ -2,9 +2,11 @@
 
 Firmware for an M5Stack Tab5 (ESP32-P4, 5" 1280×720 touch screen, ESP32-C6 for Wi-Fi).
 
-Right now it is a **home dashboard** for homepi, the Raspberry Pi: clock and weather, Pi health,
-Claude usage, budget, piano songs, and the Pandora/Lotto/receipts/LAN summaries. It reads the JSON
-files the Pi already writes for its Homepage dashboard, so the Pi needs no changes.
+Right now it is a **home dashboard** for homepi, the Raspberry Pi: clock and weather (with an
+Open-Meteo forecast), Pi health, today's catering meals, budget, piano songs, and summary pills for
+Claude, Pandora, Lotto, receipts and the LAN. Every tile and pill opens a details panel when tapped;
+the page scrolls (full diet menu for today and the next day at the bottom) and turns with the
+device (landscape 1280×720 or portrait 720×1280, from the BMI270 motion sensor).
 
 ![design](docs/home.png)
 
@@ -16,7 +18,10 @@ files the Pi already writes for its Homepage dashboard, so the Pi needs no chang
 | budget | `/status/finance.json` |
 | Lotto, receipts, devices | `/status/lotto.json`, `/status/receipts.json`, `/status/devices.json` |
 | CPU, memory | Glances `http://<homepi>:61208/api/4/quicklook` |
+| containers | Glances `http://<homepi>:61208/api/4/containers` |
 | piano songs | `http://<homepi>:8095/songs.json` |
+| diet | `/status/diet.json` (written by `pi_status.py` in raspberry-projects) |
+| forecast | `https://api.open-meteo.com` (city-level coordinates), every 30 min |
 
 The Pi side lives in `bozek-lu/raspberry-projects`. Host, refresh interval, time zone and night
 brightness are in `firmware/main/config.h`.
@@ -30,7 +35,30 @@ The P4 has no radio of its own: `esp_wifi_remote` + `esp_hosted` forward the nor
 the C6 over SDIO. The C6 ships with esp_hosted slave firmware 1.4.1, so the host side is pinned to
 esp_hosted 1.4.x; moving to esp_hosted 2.x needs the C6 firmware updated first.
 
-## Build and flash
+## Updating over Wi-Fi and remote access
+
+The Tab5 runs a small web server on port 80 (LAN only):
+
+| | |
+|---|---|
+| `GET /` | version, partition, uptime, memory, Wi-Fi signal, rotation |
+| `GET /log` | recent log lines |
+| `GET /screenshot` | the screen as BMP (half size; `?full=1` for full) |
+| `POST /tap?x=&y=` | simulated tap in screen coordinates |
+| `POST /scroll?y=` | scroll the dashboard |
+| `POST /rotate?deg=` | `0`, `90`, `180`, `270` or `auto` |
+| `POST /ota` | new firmware in the body, header `X-Token: <OTA_TOKEN>` |
+
+After `idf.py build`, send it with:
+
+```powershell
+python scripts/ota.py tab5.local
+```
+
+`OTA_TOKEN` lives in `secrets.h` (without it `/ota` is off). The flash has two app slots: a new
+build that does not get online within 2 minutes restarts, and the bootloader goes back to the old one.
+
+## Build and flash over USB
 
 ESP-IDF **v5.5.5** (same as CI). On Windows, in PowerShell:
 

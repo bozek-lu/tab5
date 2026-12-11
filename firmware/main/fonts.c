@@ -26,6 +26,6 @@ void fonts_init(void)
 	font_26 = text_font(26);
 	font_34 = text_font(34);
 	font_44 = text_font(44);
-	font_clock = text_font(150);
+	font_clock = text_font(130);
 	font_symbols = lv_tiny_ttf_create_data_ex(dejavu_start, dejavu_end - dejavu_start, 56, LV_FONT_KERNING_NONE, 8);
 }

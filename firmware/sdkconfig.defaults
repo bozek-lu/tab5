@@ -40,3 +40,15 @@ CONFIG_LV_USE_CLIB_STRING=y
 CONFIG_LV_USE_CLIB_SPRINTF=y
 CONFIG_LV_USE_TINY_TTF=y
 CONFIG_LV_TINY_TTF_CACHE_GLYPH_CNT=256
+CONFIG_LV_USE_SNAPSHOT=y
+
+# Keep internal RAM for Wi-Fi/SDIO: ordinary allocations (LVGL objects, JSON) go to PSRAM,
+# network buffers too when possible. Internal RAM ran out during a screenshot with the defaults.
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=64
+CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=65536
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+CONFIG_LWIP_MAX_SOCKETS=16
+
+# Updates over Wi-Fi: a new build that never reaches "valid" is rolled back on the next boot
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024

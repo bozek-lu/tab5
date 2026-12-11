@@ -6,3 +6,9 @@
 
 #define WIFI_SSID     ""
 #define WIFI_PASSWORD ""
+
+/*
+ * Password for updates over Wi-Fi (POST /ota with header X-Token). Leave empty to turn OTA off.
+ * Any long random string, e.g. python -c "import secrets; print(secrets.token_urlsafe(24))"
+ */
+#define OTA_TOKEN     ""

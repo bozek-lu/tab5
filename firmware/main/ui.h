@@ -1,0 +1,23 @@
+/*
+ * Dashboard UI: scrolling page of tiles that follows the device's orientation (landscape 1280x720
+ * or portrait 720x1280). Tapping a tile opens a details panel. Design after docs/home.png.
+ */
+#pragma once
+
+#include <stdbool.h>
+
+#include "homepi.h"
+#include "lvgl.h"
+
+/** Build the UI and start its timers. LVGL lock held. docs stays owned by the caller. */
+void ui_init(lv_display_t *disp, homepi_docs_t *docs);
+
+/** New data arrived in docs. LVGL lock held. */
+void ui_refresh(void);
+
+/* Remote control (thread-safe: they only queue work for the LVGL timer) */
+void ui_tap(int x, int y);
+void ui_scroll_to(int y);
+void ui_force_rotation(int deg); /* -1: follow the motion sensor */
+int ui_rotation_deg(void);
+bool ui_rotation_forced(void);

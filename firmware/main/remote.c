@@ -1,0 +1,329 @@
+#include "remote.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "bsp/m5stack_tab5.h"
+#include "config.h"
+#include "esp_app_desc.h"
+#include "esp_heap_caps.h"
+#include "esp_http_server.h"
+#include "esp_log.h"
+#include "esp_ota_ops.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "esp_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "lvgl.h"
+#include "ui.h"
+
+static const char *TAG = "remote";
+
+/* ---------- log ring buffer ---------- */
+
+#define LOG_RING_SIZE (48 * 1024)
+static char *s_ring;
+static size_t s_ring_head;
+static bool s_ring_full;
+static portMUX_TYPE s_ring_lock = portMUX_INITIALIZER_UNLOCKED;
+static vprintf_like_t s_orig_vprintf;
+
+static int log_vprintf(const char *fmt, va_list ap)
+{
+	char line[320];
+	va_list copy;
+	va_copy(copy, ap);
+	int n = vsnprintf(line, sizeof line, fmt, copy);
+	va_end(copy);
+	if (n > 0 && s_ring) {
+		if (n >= (int)sizeof line) {
+			n = sizeof line - 1;
+		}
+		portENTER_CRITICAL_SAFE(&s_ring_lock);
+		for (int i = 0; i < n; i++) {
+			s_ring[s_ring_head++] = line[i];
+			if (s_ring_head == LOG_RING_SIZE) {
+				s_ring_head = 0;
+				s_ring_full = true;
+			}
+		}
+		portEXIT_CRITICAL_SAFE(&s_ring_lock);
+	}
+	return s_orig_vprintf(fmt, ap);
+}
+
+void remote_log_init(void)
+{
+	s_ring = heap_caps_malloc(LOG_RING_SIZE, MALLOC_CAP_SPIRAM);
+	s_orig_vprintf = esp_log_set_vprintf(log_vprintf);
+}
+
+/* ---------- helpers ---------- */
+
+static int query_int(httpd_req_t *req, const char *key, int fallback, char *raw, size_t raw_size)
+{
+	char q[96], val[16];
+	if (httpd_req_get_url_query_str(req, q, sizeof q) != ESP_OK ||
+	    httpd_query_key_value(q, key, val, sizeof val) != ESP_OK) {
+		return fallback;
+	}
+	if (raw) {
+		strlcpy(raw, val, raw_size);
+	}
+	return atoi(val);
+}
+
+static esp_err_t send_text(httpd_req_t *req, const char *text)
+{
+	httpd_resp_set_type(req, "text/plain; charset=utf-8");
+	return httpd_resp_sendstr(req, text);
+}
+
+/* ---------- handlers ---------- */
+
+static esp_err_t info_get(httpd_req_t *req)
+{
+	const esp_app_desc_t *app = esp_app_get_description();
+	const esp_partition_t *part = esp_ota_get_running_partition();
+	esp_ota_img_states_t state = ESP_OTA_IMG_UNDEFINED;
+	esp_ota_get_state_partition(part, &state);
+	wifi_ap_record_t ap = {0};
+	int rssi = esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : 0;
+	char *out = malloc(1024);
+	if (!out) {
+		return ESP_FAIL;
+	}
+	snprintf(out, 1024,
+	         "tab5 %s (built %s %s)\npartition %s%s\nuptime %lld s\nheap free %u, internal %u, largest internal %u\n"
+	         "wifi rssi %d dBm\nrotation %d deg%s\nota %s\n",
+	         app->version, app->date, app->time, part->label,
+	         state == ESP_OTA_IMG_PENDING_VERIFY ? " (pending verify)" : "", esp_timer_get_time() / 1000000,
+	         (unsigned)esp_get_free_heap_size(), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+	         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), rssi, ui_rotation_deg(),
+	         ui_rotation_forced() ? " (forced)" : " (auto)", strlen(OTA_TOKEN) ? "enabled" : "off (no OTA_TOKEN)");
+	esp_err_t err = send_text(req, out);
+	free(out);
+	return err;
+}
+
+static esp_err_t log_get(httpd_req_t *req)
+{
+	char *copy = heap_caps_malloc(LOG_RING_SIZE + 1, MALLOC_CAP_SPIRAM);
+	if (!copy) {
+		return ESP_FAIL;
+	}
+	size_t len;
+	portENTER_CRITICAL(&s_ring_lock);
+	if (s_ring_full) {
+		size_t tail = LOG_RING_SIZE - s_ring_head;
+		memcpy(copy, s_ring + s_ring_head, tail);
+		memcpy(copy + tail, s_ring, s_ring_head);
+		len = LOG_RING_SIZE;
+	} else {
+		memcpy(copy, s_ring, s_ring_head);
+		len = s_ring_head;
+	}
+	portEXIT_CRITICAL(&s_ring_lock);
+	httpd_resp_set_type(req, "text/plain; charset=utf-8");
+	esp_err_t err = httpd_resp_send(req, copy, len);
+	free(copy);
+	return err;
+}
+
+static void put16(uint8_t *p, uint16_t v)
+{
+	p[0] = v;
+	p[1] = v >> 8;
+}
+
+static void put32(uint8_t *p, uint32_t v)
+{
+	put16(p, v);
+	put16(p + 2, v >> 16);
+}
+
+static esp_err_t screenshot_get(httpd_req_t *req)
+{
+	bsp_display_lock(0);
+	lv_draw_buf_t *snap = lv_snapshot_take(lv_screen_active(), LV_COLOR_FORMAT_RGB888);
+	bsp_display_unlock();
+	if (!snap) {
+		httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "snapshot failed (memory?)");
+		return ESP_FAIL;
+	}
+	/* Half size unless ?full=1: a full 1280x720 BMP is 2.7 MB over the C6 link */
+	int scale = query_int(req, "full", 0, NULL, 0) ? 1 : 2;
+	uint32_t sw = snap->header.w, sh = snap->header.h, stride = snap->header.stride;
+	uint32_t w = sw / scale, h = sh / scale;
+	uint32_t row = (w * 3 + 3) & ~3u;
+	uint8_t hdr[54] = {'B', 'M'};
+	put32(hdr + 2, 54 + row * h);
+	put32(hdr + 10, 54);
+	put32(hdr + 14, 40);
+	put32(hdr + 18, w);
+	put32(hdr + 22, h); /* positive height: rows bottom-up */
+	put16(hdr + 26, 1);
+	put16(hdr + 28, 24);
+	put32(hdr + 34, row * h);
+
+	httpd_resp_set_type(req, "image/bmp");
+	esp_err_t err = httpd_resp_send_chunk(req, (const char *)hdr, sizeof hdr);
+	/* LVGL RGB888 is stored B, G, R: the same byte order as BMP */
+	const size_t rows_per_chunk = 16;
+	uint8_t *chunk = heap_caps_malloc(row * rows_per_chunk, MALLOC_CAP_SPIRAM);
+	for (int32_t y = h - 1; err == ESP_OK && chunk && y >= 0;) {
+		size_t n = 0;
+		for (; n < rows_per_chunk && y >= 0; n++, y--) {
+			const uint8_t *src = snap->data + (y * scale) * stride;
+			uint8_t *dst = chunk + n * row;
+			if (scale == 1) {
+				memcpy(dst, src, w * 3);
+			} else {
+				for (uint32_t x = 0; x < w; x++) {
+					memcpy(dst + x * 3, src + x * scale * 3, 3);
+				}
+			}
+		}
+		err = httpd_resp_send_chunk(req, (const char *)chunk, n * row);
+	}
+	free(chunk);
+	bsp_display_lock(0);
+	lv_draw_buf_destroy(snap);
+	bsp_display_unlock();
+	if (err == ESP_OK) {
+		err = httpd_resp_send_chunk(req, NULL, 0);
+	}
+	return err;
+}
+
+static esp_err_t tap_post(httpd_req_t *req)
+{
+	int x = query_int(req, "x", -1, NULL, 0), y = query_int(req, "y", -1, NULL, 0);
+	if (x < 0 || y < 0) {
+		httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "need ?x=&y=");
+		return ESP_FAIL;
+	}
+	ui_tap(x, y);
+	return send_text(req, "ok\n");
+}
+
+static esp_err_t scroll_post(httpd_req_t *req)
+{
+	ui_scroll_to(query_int(req, "y", 0, NULL, 0));
+	return send_text(req, "ok\n");
+}
+
+static esp_err_t rotate_post(httpd_req_t *req)
+{
+	char raw[16] = "";
+	int deg = query_int(req, "deg", -1, raw, sizeof raw);
+	if (strcmp(raw, "auto") == 0) {
+		deg = -1;
+	} else if (deg != 0 && deg != 90 && deg != 180 && deg != 270) {
+		httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "deg=0|90|180|270|auto");
+		return ESP_FAIL;
+	}
+	ui_force_rotation(deg);
+	return send_text(req, "ok\n");
+}
+
+static void restart_cb(void *arg)
+{
+	esp_restart();
+}
+
+static esp_err_t ota_post(httpd_req_t *req)
+{
+	char token[80] = "";
+	if (strlen(OTA_TOKEN) == 0) {
+		httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "OTA off: set OTA_TOKEN in secrets.h");
+		return ESP_FAIL;
+	}
+	if (httpd_req_get_hdr_value_str(req, "X-Token", token, sizeof token) != ESP_OK || strcmp(token, OTA_TOKEN) != 0) {
+		httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "bad token");
+		return ESP_FAIL;
+	}
+	const esp_partition_t *target = esp_ota_get_next_update_partition(NULL);
+	if (!target || req->content_len < 1024 || req->content_len > target->size) {
+		httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad image size");
+		return ESP_FAIL;
+	}
+	ESP_LOGI(TAG, "OTA: %u bytes into %s", (unsigned)req->content_len, target->label);
+	esp_ota_handle_t ota;
+	if (esp_ota_begin(target, OTA_SIZE_UNKNOWN, &ota) != ESP_OK) {
+		httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "ota begin failed");
+		return ESP_FAIL;
+	}
+	char *buf = malloc(8192);
+	size_t left = req->content_len;
+	esp_err_t err = buf ? ESP_OK : ESP_ERR_NO_MEM;
+	while (err == ESP_OK && left > 0) {
+		int n = httpd_req_recv(req, buf, left < 8192 ? left : 8192);
+		if (n == HTTPD_SOCK_ERR_TIMEOUT) {
+			continue;
+		}
+		if (n <= 0) {
+			err = ESP_FAIL;
+			break;
+		}
+		err = esp_ota_write(ota, buf, n);
+		left -= n;
+	}
+	free(buf);
+	if (err != ESP_OK) {
+		esp_ota_abort(ota);
+		ESP_LOGE(TAG, "OTA: receive/write failed: %s", esp_err_to_name(err));
+		httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "ota write failed");
+		return ESP_FAIL;
+	}
+	err = esp_ota_end(ota);
+	if (err == ESP_OK) {
+		err = esp_ota_set_boot_partition(target);
+	}
+	if (err != ESP_OK) {
+		ESP_LOGE(TAG, "OTA: image rejected: %s", esp_err_to_name(err));
+		httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "image rejected (not a Tab5 build?)");
+		return ESP_FAIL;
+	}
+	ESP_LOGI(TAG, "OTA: done, restarting into %s", target->label);
+	send_text(req, "ok, restarting\n");
+	static esp_timer_handle_t t;
+	const esp_timer_create_args_t args = {.callback = restart_cb, .name = "ota-restart"};
+	if (!t && esp_timer_create(&args, &t) == ESP_OK) {
+		esp_timer_start_once(t, 1000 * 1000);
+	}
+	return ESP_OK;
+}
+
+esp_err_t remote_start(void)
+{
+	httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+	cfg.stack_size = 8192;
+	cfg.max_uri_handlers = 12;
+	cfg.recv_wait_timeout = 30;
+	cfg.send_wait_timeout = 30;
+	cfg.lru_purge_enable = true;
+	cfg.max_open_sockets = 4; /* leave sockets for fetching homepi data */
+	httpd_handle_t server;
+	esp_err_t err = httpd_start(&server, &cfg);
+	if (err != ESP_OK) {
+		ESP_LOGE(TAG, "web server did not start: %s", esp_err_to_name(err));
+		return err;
+	}
+	const httpd_uri_t uris[] = {
+		{.uri = "/", .method = HTTP_GET, .handler = info_get},
+		{.uri = "/log", .method = HTTP_GET, .handler = log_get},
+		{.uri = "/screenshot", .method = HTTP_GET, .handler = screenshot_get},
+		{.uri = "/tap", .method = HTTP_POST, .handler = tap_post},
+		{.uri = "/scroll", .method = HTTP_POST, .handler = scroll_post},
+		{.uri = "/rotate", .method = HTTP_POST, .handler = rotate_post},
+		{.uri = "/ota", .method = HTTP_POST, .handler = ota_post},
+	};
+	for (size_t i = 0; i < sizeof uris / sizeof uris[0]; i++) {
+		httpd_register_uri_handler(server, &uris[i]);
+	}
+	ESP_LOGI(TAG, "web server on port 80 (/, /log, /screenshot, /tap, /scroll, /rotate, /ota)");
+	return ESP_OK;
+}
