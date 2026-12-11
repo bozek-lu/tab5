@@ -3,7 +3,8 @@ idf_component_register(
     INCLUDE_DIRS "."
     REQUIRES esp_wifi esp_netif esp_event esp_http_client esp_http_server esp_app_format app_update
              esp_timer nvs_flash json mbedtls fatfs
-    EMBED_FILES "fonts/Montserrat-Medium.ttf" "fonts/DejaVuSans.ttf")
+    EMBED_FILES "fonts/Montserrat-Medium.ttf" "fonts/DejaVuSans.ttf"
+    EMBED_TXTFILES "web/index.html")
 
 # Wi-Fi credentials from the git-ignored secrets.h. A compile flag (not __has_include) so ccache
 # notices; after creating secrets.h for the first time run `idf.py reconfigure` once.

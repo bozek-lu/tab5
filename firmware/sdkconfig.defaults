@@ -56,3 +56,12 @@ CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
 # microSD: long file names
 CONFIG_FATFS_LFN_HEAP=y
 CONFIG_FATFS_MAX_LFN=255
+
+# Performance (smoother scrolling): optimise for speed instead of debugging, rotate the screen with
+# the PPA hardware instead of the CPU, redraw up to ~60 times a second, bigger draw buffer, more
+# cached glyphs for the eight font sizes.
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+CONFIG_LVGL_PORT_ENABLE_PPA=y
+CONFIG_LV_DEF_REFR_PERIOD=16
+CONFIG_BSP_LCD_DRAW_BUF_HEIGHT=100
+CONFIG_LV_TINY_TTF_CACHE_GLYPH_CNT=1024

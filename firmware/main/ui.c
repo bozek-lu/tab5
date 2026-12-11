@@ -379,6 +379,14 @@ static void build_header(int W)
 	lv_obj_align(right, LV_ALIGN_RIGHT_MID, -MARGIN, 0);
 	ui.wifi = pill(right, 40, &ui.wifi_dot, DET_DEVICE);
 	ui.pi = pill(right, 40, &ui.pi_dot, DET_SOURCES);
+	/* Taps near the screen edge register 5-10 px lower than aimed: let the header pills take taps
+	 * across the full header height (the rows must be that tall too, or LVGL never looks inside). */
+	lv_obj_set_height(left, HEADER_H);
+	lv_obj_set_height(right, HEADER_H);
+	lv_obj_t *hp[] = {ui.containers, ui.wifi, ui.pi};
+	for (size_t i = 0; i < 3; i++) {
+		lv_obj_set_ext_click_area(lv_obj_get_parent(hp[i]), 12);
+	}
 }
 
 static void build_clock(lv_obj_t *p, int x, int y, int w, int h)
@@ -505,6 +513,21 @@ static void fill_diet(void)
 	if (!t) {
 		return;
 	}
+	/* Rebuilding is costly (and stutters a scroll): skip when the menu has not changed */
+	static uint32_t last_hash;
+	static lv_obj_t *last_card;
+	const cJSON *dd = doc(SRC_DIET);
+	char *js = dd ? cJSON_PrintUnformatted(dd) : NULL;
+	uint32_t hash = 2166136261u;
+	for (const char *c = js ? js : ""; *c; c++) {
+		hash = (hash ^ (uint8_t)*c) * 16777619u;
+	}
+	cJSON_free(js);
+	if (t == last_card && hash == last_hash) {
+		return;
+	}
+	last_card = t;
+	last_hash = hash;
 	lv_obj_clean(t);
 	int w = ui.diet_w;
 	tile_title(t, "DIET");
@@ -1017,6 +1040,7 @@ static void open_detail(detail_t d)
 	lv_obj_set_style_bg_opa(x, LV_OPA_COVER, 0);
 	lv_obj_t *xl = text(x, font_34, C_TEXT, 0, 0, "×");
 	lv_obj_center(xl);
+	lv_obj_set_ext_click_area(x, 12);
 	lv_obj_add_event_cb(x, close_detail, LV_EVENT_CLICKED, NULL);
 
 	s_body = lv_obj_create(panel);
@@ -1026,7 +1050,7 @@ static void open_detail(detail_t d)
 	lv_obj_set_flex_flow(s_body, LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_style_pad_row(s_body, 2, 0);
 	lv_obj_set_scroll_dir(s_body, LV_DIR_VER);
-	lv_obj_remove_flag(s_body, LV_OBJ_FLAG_CLICKABLE);
+	/* stays clickable: LVGL only scrolls objects it finds under the finger (or their parents) */
 
 	switch (d) {
 	case DET_DEVICE: detail_device(); break;
@@ -1068,7 +1092,7 @@ static void build(void)
 	lv_obj_set_size(s_content, W, H - HEADER_H);
 	lv_obj_set_scroll_dir(s_content, LV_DIR_VER);
 	lv_obj_set_scrollbar_mode(s_content, LV_SCROLLBAR_MODE_ACTIVE);
-	lv_obj_remove_flag(s_content, LV_OBJ_FLAG_CLICKABLE);
+	/* clickable, so dragging on the gaps between tiles scrolls too */
 	lv_obj_set_style_pad_bottom(s_content, 24, 0); /* room below the last tile when scrolled down */
 	build_header(W);
 

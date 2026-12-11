@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tab5</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; padding: 16px; background: #0f1115; color: #e6e8ee; font: 15px/1.45 system-ui, sans-serif; }
+  h1 { margin: 0 0 12px; font-size: 20px; font-weight: 600; }
+  .wrap { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; }
+  .screen { max-width: 100%; }
+  #shot { display: block; max-width: 100%; border: 1px solid #2a2f3a; border-radius: 10px; cursor: crosshair; image-rendering: auto; }
+  .hint { color: #8a91a0; font-size: 13px; margin: 6px 0 0; }
+  .side { flex: 1 1 280px; min-width: 260px; }
+  pre { margin: 0 0 14px; padding: 12px; background: #171a21; border: 1px solid #2a2f3a; border-radius: 10px; white-space: pre-wrap; font: 13px/1.5 ui-monospace, monospace; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; align-items: center; }
+  .label { color: #8a91a0; width: 64px; }
+  button, a.btn { background: #1d212a; color: #e6e8ee; border: 1px solid #2f3542; border-radius: 999px; padding: 6px 14px; font: inherit; cursor: pointer; text-decoration: none; }
+  button:hover, a.btn:hover { background: #272c37; }
+  #status { color: #8a91a0; font-size: 13px; min-height: 1.4em; }
+</style>
+</head>
+<body>
+<h1>Tab5 dashboard</h1>
+<div class="wrap">
+  <div class="screen">
+    <img id="shot" alt="Tab5 screen">
+    <p class="hint">Click the picture to tap the real screen there.</p>
+  </div>
+  <div class="side">
+    <pre id="info">loading…</pre>
+    <div class="row"><span class="label">Screen</span>
+      <button data-act="shot">Refresh</button>
+      <label><input type="checkbox" id="auto"> every 5 s</label>
+    </div>
+    <div class="row"><span class="label">Scroll</span>
+      <button data-scroll="0">Top</button>
+      <button data-scroll="600">Middle</button>
+      <button data-scroll="5000">Bottom</button>
+    </div>
+    <div class="row"><span class="label">Rotate</span>
+      <button data-rot="auto">Auto</button>
+      <button data-rot="90">90°</button>
+      <button data-rot="270">270°</button>
+      <button data-rot="0">0°</button>
+      <button data-rot="180">180°</button>
+    </div>
+    <div class="row"><span class="label">Files</span>
+      <a class="btn" href="/log" target="_blank">Log</a>
+      <a class="btn" href="/sd/" target="_blank">SD card</a>
+      <a class="btn" href="/screenshot?full=1" download="tab5.bmp">Full screenshot</a>
+    </div>
+    <div id="status"></div>
+  </div>
+</div>
+<script>
+const shot = document.getElementById('shot');
+const status = document.getElementById('status');
+let busy = false;
+
+async function info() {
+  try {
+    const r = await fetch('/', {headers: {Accept: 'text/plain'}});
+    document.getElementById('info').textContent = await r.text();
+  } catch (e) {
+    document.getElementById('info').textContent = 'Tab5 not reachable';
+  }
+}
+
+function refresh() {
+  if (busy) return;
+  busy = true;
+  const img = new Image();
+  img.onload = () => { shot.src = img.src; busy = false; };
+  img.onerror = () => { busy = false; status.textContent = 'screenshot failed'; };
+  img.src = '/screenshot?t=' + Date.now();
+}
+
+async function post(url, what) {
+  status.textContent = what + '…';
+  try {
+    const r = await fetch(url, {method: 'POST'});
+    status.textContent = what + ': ' + (await r.text()).trim();
+  } catch (e) {
+    status.textContent = what + ' failed';
+  }
+  setTimeout(() => { refresh(); info(); }, 700);
+}
+
+shot.addEventListener('click', (e) => {
+  if (!shot.naturalWidth) return;
+  const k = shot.naturalWidth / shot.clientWidth * 2; /* screenshot is half size */
+  const x = Math.round(e.offsetX * k), y = Math.round(e.offsetY * k);
+  post(`/tap?x=${x}&y=${y}`, `tap ${x},${y}`);
+});
+document.querySelectorAll('[data-scroll]').forEach(b =>
+  b.addEventListener('click', () => post('/scroll?y=' + b.dataset.scroll, 'scroll')));
+document.querySelectorAll('[data-rot]').forEach(b =>
+  b.addEventListener('click', () => post('/rotate?deg=' + b.dataset.rot, 'rotate ' + b.dataset.rot)));
+document.querySelector('[data-act=shot]').addEventListener('click', refresh);
+setInterval(() => { if (document.getElementById('auto').checked) refresh(); }, 5000);
+setInterval(info, 10000);
+info();
+refresh();
+</script>
+</body>
+</html>

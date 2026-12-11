@@ -87,8 +87,17 @@ static esp_err_t send_text(httpd_req_t *req, const char *text)
 
 /* ---------- handlers ---------- */
 
+extern const char index_html_start[] asm("_binary_index_html_start");
+
 static esp_err_t info_get(httpd_req_t *req)
 {
+	/* A browser gets the control page (web/index.html), scripts get plain text */
+	char accept[128] = "";
+	httpd_req_get_hdr_value_str(req, "Accept", accept, sizeof accept);
+	if (strstr(accept, "text/html")) {
+		httpd_resp_set_type(req, "text/html; charset=utf-8");
+		return httpd_resp_sendstr(req, index_html_start);
+	}
 	const esp_app_desc_t *app = esp_app_get_description();
 	const esp_partition_t *part = esp_ota_get_running_partition();
 	esp_ota_img_states_t state = ESP_OTA_IMG_UNDEFINED;
@@ -112,6 +121,46 @@ static esp_err_t info_get(httpd_req_t *req)
 	esp_err_t err = send_text(req, out);
 	free(out);
 	return err;
+}
+
+/* Same token as OTA, for anything that changes the device */
+static bool token_ok(httpd_req_t *req)
+{
+	char token[80] = "";
+	if (strlen(OTA_TOKEN) == 0 || httpd_req_get_hdr_value_str(req, "X-Token", token, sizeof token) != ESP_OK ||
+	    strcmp(token, OTA_TOKEN) != 0) {
+		httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "bad token");
+		return false;
+	}
+	return true;
+}
+
+static void restart_cb(void *arg)
+{
+	esp_restart();
+}
+
+static void restart_soon(void)
+{
+	const esp_timer_create_args_t t = {.callback = restart_cb, .name = "restart"};
+	esp_timer_handle_t h;
+	if (esp_timer_create(&t, &h) == ESP_OK) {
+		esp_timer_start_once(h, 1000 * 1000);
+	}
+}
+
+/* POST /sd/format (X-Token): restart and format the card if it cannot be mounted */
+static esp_err_t sd_format_post(httpd_req_t *req)
+{
+	if (!token_ok(req)) {
+		return ESP_FAIL;
+	}
+	if (sdcard_mounted()) {
+		return send_text(req, "card already mounted; not formatting\n");
+	}
+	sdcard_request_format();
+	restart_soon();
+	return send_text(req, "restarting to format the card as FAT32\n");
 }
 
 /* GET /sd/<path>: a folder lists its entries (name<TAB>size, folders end in /), a file is sent as is.
@@ -301,11 +350,6 @@ static esp_err_t rotate_post(httpd_req_t *req)
 	return send_text(req, "ok\n");
 }
 
-static void restart_cb(void *arg)
-{
-	esp_restart();
-}
-
 static esp_err_t ota_post(httpd_req_t *req)
 {
 	char token[80] = "";
@@ -393,6 +437,7 @@ esp_err_t remote_start(void)
 		{.uri = "/scroll", .method = HTTP_POST, .handler = scroll_post},
 		{.uri = "/rotate", .method = HTTP_POST, .handler = rotate_post},
 		{.uri = "/ota", .method = HTTP_POST, .handler = ota_post},
+		{.uri = "/sd/format", .method = HTTP_POST, .handler = sd_format_post},
 		{.uri = "/sd*", .method = HTTP_GET, .handler = sd_get},
 	};
 	for (size_t i = 0; i < sizeof uris / sizeof uris[0]; i++) {
