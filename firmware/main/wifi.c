@@ -15,6 +15,7 @@
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_netif_sntp.h"
+#include "esp_timer.h"
 #include "esp_wifi.h"
 #include "mdns.h"
 
@@ -24,6 +25,16 @@ static volatile wifi_state_t s_state = WIFI_STATE_OFF;
 static volatile int s_last_reason;
 static bool s_sntp_started;
 static bool s_mdns_started;
+static volatile int64_t s_tried_at; /* last connection attempt */
+
+static void try_connect(void)
+{
+	s_tried_at = esp_timer_get_time();
+	esp_err_t err = esp_wifi_connect();
+	if (err != ESP_OK) {
+		ESP_LOGW(TAG, "connect: %s", esp_err_to_name(err)); /* tab5_wifi_watch() tries again */
+	}
+}
 
 static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
@@ -35,7 +46,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 			return;
 		}
 		s_state = WIFI_STATE_CONNECTING;
-		esp_wifi_connect();
+		try_connect();
 	} else if (base == WIFI_EVENT && id == WIFI_EVENT_SCAN_DONE) {
 		uint16_t n = 0;
 		esp_wifi_scan_get_ap_num(&n);
@@ -50,7 +61,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 			ESP_LOGW(TAG, "could not connect to \"%s\" (reason %d), retrying", creds_ssid(), d->reason);
 		}
 		s_state = WIFI_STATE_CONNECTING;
-		esp_wifi_connect();
+		try_connect();
 	} else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
 		const ip_event_got_ip_t *e = data;
 		ESP_LOGI(TAG, "connected, IP " IPSTR, IP2STR(&e->ip_info.ip));
@@ -117,6 +128,20 @@ esp_err_t tab5_wifi_start(void)
 		ESP_LOGI(TAG, "connecting to \"%s\"", creds_ssid());
 	}
 	return ESP_OK;
+}
+
+/* The C6 normally answers every attempt with "connected" or "disconnected" within seconds. Once it did
+ * neither after a restart, and nothing tried again. */
+void tab5_wifi_watch(void)
+{
+	if (s_state == WIFI_STATE_CONNECTING && s_tried_at && esp_timer_get_time() - s_tried_at > 25LL * 1000000) {
+		ESP_LOGW(TAG, "no answer for 25 s (last reason %d), connecting again", s_last_reason);
+		esp_wifi_disconnect(); /* its "disconnected" event connects again; if none comes, do it here */
+		vTaskDelay(pdMS_TO_TICKS(500));
+		if (esp_timer_get_time() - s_tried_at > 2 * 1000000) {
+			try_connect();
+		}
+	}
 }
 
 wifi_state_t tab5_wifi_state(void)

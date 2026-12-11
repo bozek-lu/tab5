@@ -55,6 +55,16 @@ static void check_new_build(bool healthy)
 		done = true;
 	} else if (esp_timer_get_time() > 120LL * 1000000) {
 		ESP_LOGE(TAG, "new build never got online, rolling back");
+		/* the log is lost with the restart: leave the reason for the next start's event */
+		char why[100];
+		snprintf(why, sizeof why, "%s did not get online: Wi-Fi state %d, reason %d",
+		         esp_app_get_description()->version, (int)tab5_wifi_state(), tab5_wifi_last_reason());
+		nvs_handle_t h;
+		if (nvs_open("events", NVS_READWRITE, &h) == ESP_OK) {
+			nvs_set_str(h, "why", why);
+			nvs_commit(h);
+			nvs_close(h);
+		}
 		esp_restart();
 	}
 }
@@ -65,6 +75,7 @@ static void homepi_task(void *arg)
 	while (true) {
 		if (tab5_wifi_state() != WIFI_STATE_CONNECTED) {
 			check_new_build(false);
+			tab5_wifi_watch();
 			vTaskDelay(pdMS_TO_TICKS(1000));
 			continue;
 		}
@@ -88,6 +99,21 @@ static void homepi_task(void *arg)
 	}
 }
 
+/* If the screen's lock cannot be had for half a minute the drawing task hangs (it can wait forever for the
+ * 2D DMA), and with it touch, data and in the end the web server. Only a restart helps. */
+static void screen_watch_task(void *arg)
+{
+	while (true) {
+		vTaskDelay(pdMS_TO_TICKS(10000));
+		if (!bsp_display_lock(30000)) {
+			events_add("crash", "The screen froze, restarting");
+			vTaskDelay(pdMS_TO_TICKS(500));
+			esp_restart();
+		}
+		bsp_display_unlock();
+	}
+}
+
 /* "started" event, or "updated" when the version changed since the last start */
 static void log_boot_event(void)
 {
@@ -99,16 +125,22 @@ static void log_boot_event(void)
 	esp_reset_reason_t r = esp_reset_reason();
 	const char *why = (size_t)r < sizeof REASONS / sizeof REASONS[0] && REASONS[r] ? REASONS[r] : "unknown reason";
 	const char *ver = esp_app_get_description()->version;
-	char old[32] = "";
+	char old[32] = "", failed[100] = "";
 	nvs_handle_t h;
 	if (nvs_open("events", NVS_READWRITE, &h) == ESP_OK) {
 		size_t len = sizeof old;
 		nvs_get_str(h, "ver", old, &len);
+		len = sizeof failed;
+		if (nvs_get_str(h, "why", failed, &len) == ESP_OK) {
+			nvs_erase_key(h, "why");
+		}
 		nvs_set_str(h, "ver", ver);
 		nvs_commit(h);
 		nvs_close(h);
 	}
-	if (old[0] && strcmp(old, ver) != 0) {
+	if (failed[0]) {
+		events_add("update_failed", "Went back to %s: %s", ver, failed);
+	} else if (old[0] && strcmp(old, ver) != 0) {
 		events_add("updated", "Firmware %s (was %s)", ver, old);
 	} else {
 		events_add(r == ESP_RST_PANIC || r == ESP_RST_INT_WDT || r == ESP_RST_TASK_WDT || r == ESP_RST_WDT
@@ -155,4 +187,5 @@ void app_main(void)
 	tab5_wifi_start();
 	talk_start();
 	xTaskCreate(homepi_task, "homepi", 8192, NULL, 4, NULL);
+	xTaskCreate(screen_watch_task, "screen_watch", 5120, NULL, 3, NULL);
 }

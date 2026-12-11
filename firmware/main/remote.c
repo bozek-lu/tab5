@@ -147,9 +147,11 @@ static esp_err_t info_get(httpd_req_t *req)
 /* GET /screenshot.jpg: full-size JPEG from the P4's hardware encoder (~50-100 KB instead of 2.7 MB) */
 static esp_err_t screenshot_jpg_get(httpd_req_t *req)
 {
-	bsp_display_lock(0);
-	lv_draw_buf_t *snap = lv_snapshot_take(ui_shown_object(), LV_COLOR_FORMAT_RGB888);
-	bsp_display_unlock();
+	lv_draw_buf_t *snap = NULL;
+	if (bsp_display_lock(3000)) { /* never forever: this task also serves updates */
+		snap = lv_snapshot_take(ui_shown_object(), LV_COLOR_FORMAT_RGB888);
+		bsp_display_unlock();
+	}
 	if (!snap) {
 		httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "snapshot failed (memory?)");
 		return ESP_FAIL;
@@ -613,9 +615,11 @@ static void put32(uint8_t *p, uint32_t v)
 
 static esp_err_t screenshot_get(httpd_req_t *req)
 {
-	bsp_display_lock(0);
-	lv_draw_buf_t *snap = lv_snapshot_take(ui_shown_object(), LV_COLOR_FORMAT_RGB888);
-	bsp_display_unlock();
+	lv_draw_buf_t *snap = NULL;
+	if (bsp_display_lock(3000)) { /* never forever: this task also serves updates */
+		snap = lv_snapshot_take(ui_shown_object(), LV_COLOR_FORMAT_RGB888);
+		bsp_display_unlock();
+	}
 	if (!snap) {
 		httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "snapshot failed (memory?)");
 		return ESP_FAIL;

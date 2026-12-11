@@ -17,3 +17,6 @@ wifi_state_t tab5_wifi_state(void);
 
 /** Last disconnect reason (esp_wifi wifi_err_reason_t), 0 if none. */
 int tab5_wifi_last_reason(void);
+
+/** Call about once a second while not connected: starts the connection over when it hangs. */
+void tab5_wifi_watch(void);

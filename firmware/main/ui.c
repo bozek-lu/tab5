@@ -752,6 +752,7 @@ static lv_obj_t *s_body;
 /* Walkie-talkie panel (detail_talk), all NULL while it is closed */
 static struct {
 	lv_obj_t *dot, *status, *button, *button_text, *level, *volume, *off, *off_text;
+	int look; /* 0: not drawn yet, 1 talking, 2 listening, 3 idle */
 } s_talk;
 
 static void close_detail(lv_event_t *e)
@@ -1269,10 +1270,17 @@ static void talk_update(void)
 	} else {
 		strlcpy(buf, "Nobody has the page open right now", sizeof buf);
 	}
-	set_if_changed(s_talk.status, buf);
-	set_dot(s_talk.dot, c);
-	lv_obj_set_style_bg_color(s_talk.button, t.mic ? C_BAD : t.incoming ? C_PANEL2 : C_ACCENT, 0);
-	lv_obj_set_style_text_color(s_talk.button_text, t.mic ? lv_color_white() : t.incoming ? C_MUTED : lv_color_hex(0x0b1220), 0);
+	/* Setting a style redraws the object even when nothing changed, and this runs ten times a second */
+	int look = t.mic ? 1 : t.incoming ? 2 : 3;
+	bool new_status = strcmp(lv_label_get_text(s_talk.status), buf) != 0;
+	if (new_status || look != s_talk.look) {
+		s_talk.look = look;
+		set_if_changed(s_talk.status, buf);
+		set_dot(s_talk.dot, c);
+		lv_obj_set_style_bg_color(s_talk.button, t.mic ? C_BAD : t.incoming ? C_PANEL2 : C_ACCENT, 0);
+		lv_obj_set_style_text_color(s_talk.button_text,
+		                            t.mic ? lv_color_white() : t.incoming ? C_MUTED : lv_color_hex(0x0b1220), 0);
+	}
 	set_if_changed(s_talk.button_text, t.mic ? "Talking… let go to finish" : t.incoming ? "Listening…" : "Hold to talk");
 	lv_bar_set_value(s_talk.level, t.mic ? t.level : 0, LV_ANIM_OFF);
 	snprintf(buf, sizeof buf, "Volume %d%%", t.volume);

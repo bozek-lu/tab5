@@ -56,6 +56,9 @@ since a broken push reaches the device (a build that cannot get online rolls bac
 
 - Internal RAM is scarce (Wi-Fi/SDIO need it): keep big buffers in PSRAM. It once ran out during a
   screenshot and killed networking; `GET /` shows free internal RAM.
+- The screen rotation (PPA), the copy to the panel and the JPEG encoder share the 2D DMA: use the PPA or JPEG only while
+  holding the LVGL lock, and never redraw needlessly from timers. A lost transfer froze the screen on 2026-12-12
+  (`screen_watch_task` in main.c restarts if it happens again).
 - LVGL rotates touch points itself (`lv_display_rotate_point`); do not transform them again.
 - Hold the LVGL lock (`bsp_display_lock`) around every `lv_*` call outside LVGL timers/events.
 - Montserrat has no emoji: `homepi.c` strips emoji and symbols from the Pi's strings.

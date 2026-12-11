@@ -1,5 +1,6 @@
 #include "jpegenc.h"
 
+#include "bsp/m5stack_tab5.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
@@ -44,6 +45,12 @@ esp_err_t jpegenc_encode(const jpeg_encode_cfg_t *cfg, const uint8_t *in, uint32
 	if (err != ESP_OK) {
 		return err;
 	}
+	/* The JPEG encoder, the screen rotation (PPA) and the copy to the panel share the 2D DMA. Together they
+	 * once lost a transfer: the encoder timed out and the rotation, which waits forever, froze the screen
+	 * and everything that waits for it. So encode only while LVGL is not drawing (its lock). */
+	if (!bsp_display_lock(2000)) {
+		return ESP_ERR_TIMEOUT;
+	}
 	xSemaphoreTake(s_lock, portMAX_DELAY);
 	if (!s_enc) {
 		const jpeg_encode_engine_cfg_t ecfg = {.timeout_ms = 500};
@@ -53,5 +60,6 @@ esp_err_t jpegenc_encode(const jpeg_encode_cfg_t *cfg, const uint8_t *in, uint32
 		err = jpeg_encoder_process(s_enc, cfg, in, in_size, out, out_cap, out_size);
 	}
 	xSemaphoreGive(s_lock);
+	bsp_display_unlock();
 	return err;
 }

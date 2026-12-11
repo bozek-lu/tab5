@@ -356,7 +356,12 @@ esp_err_t camera_jpeg(uint8_t *out, size_t cap, uint32_t *size, int quality, int
 		awb_update((const uint16_t *)s_buf[b.index], s_w, s_h);
 		int ccw = ((screen_rot - CAMERA_UPRIGHT_ROT) % 360 + 360) % 360;
 		uint32_t w = s_w, h = s_h;
-		const uint8_t *src = turn_frame(s_buf[b.index], ccw, &w, &h);
+		/* turning uses the same 2D DMA as the screen: one at a time (see jpegenc.c) */
+		const uint8_t *src = s_buf[b.index];
+		if (bsp_display_lock(2000)) {
+			src = turn_frame(s_buf[b.index], ccw, &w, &h);
+			bsp_display_unlock();
+		}
 		jpeg_encode_cfg_t cfg = {
 			.width = w,
 			.height = h,
