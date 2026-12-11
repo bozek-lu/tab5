@@ -18,9 +18,9 @@
   .label { color: #8a91a0; width: 64px; }
   button, a.btn { background: #1d212a; color: #e6e8ee; border: 1px solid #2f3542; border-radius: 999px; padding: 6px 14px; font: inherit; cursor: pointer; text-decoration: none; }
   button:hover, a.btn:hover { background: #272c37; }
+  .lock { margin: -4px 0 14px; padding: 10px 14px; border-radius: 10px; background: #2a1a1d; border: 1px solid #5a2a30; color: #ffb3ba; font-size: 14px; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
   #status { color: #8a91a0; font-size: 13px; min-height: 1.4em; }
-  #keyrow:not([hidden]) { display: inline-flex; gap: 8px; }
-  #key { background: #171a21; color: #e6e8ee; border: 1px solid #2f3542; border-radius: 999px; padding: 6px 14px; font: inherit; width: 190px; }
 </style>
 </head>
 <body>
@@ -40,11 +40,9 @@
       <button id="cam">Live camera</button>
       <button id="screen">Back to screen</button>
       <button id="turn">Turn picture</button>
-      <span id="keyrow" hidden>
-        <input id="key" type="password" placeholder="Tab5 key (OTA_TOKEN)" autocomplete="off">
-        <button id="keyok">Watch</button>
-      </span>
     </div>
+    <div id="camlock" class="lock" hidden>🔒 The camera is locked on the Tab5. Only the Tab5 can unlock it:
+      tap "Camera locked" at the top of its screen.</div>
     <div class="row"><span class="label">Scroll</span>
       <button data-scroll="0">Top</button>
       <button data-scroll="600">Middle</button>
@@ -100,30 +98,54 @@ async function post(url, what) {
   setTimeout(() => { refresh(); info(); }, 700);
 }
 
-/* Camera: needs the Tab5 key (OTA_TOKEN in secrets.h), remembered in this browser.
- * While anyone watches, the Tab5 shows "Camera live" in its header. */
+/* Camera: open to the LAN and the tailnet (homepi), no key.
+ * While anyone watches, the Tab5 screen turns red; the camera can be locked and unlocked only on the Tab5. */
 let mode = 'screen';
-let turn = +(localStorage.getItem('tab5turn') || 0);
+let turn = +((localStorage.removeItem('tab5turn'), localStorage.getItem('tab5camturn')) || 0);
 const hint = document.getElementById('hint');
 
-function showCamera() {
-  const key = localStorage.getItem('tab5key');
-  if (!key) {
-    keyrow.hidden = false;
-    keyInput.focus();
-    return;
+async function cameraState() {
+  let st = {};
+  try { st = await (await fetch('status.json', {cache: 'no-store'})).json(); } catch {}
+  showLock(!!st.camera_blocked);
+  return st;
+}
+
+/* The lock shows up front, not only after clicking: a note and a disabled button */
+function showLock(locked) {
+  document.getElementById('camlock').hidden = !locked;
+  const b = document.getElementById('cam');
+  b.disabled = locked;
+  b.textContent = locked ? 'Camera locked' : 'Live camera';
+}
+
+let camWatch = null;
+async function showCamera() {
+  localStorage.removeItem('tab5key'); /* left over from when the camera needed a key */
+  if ((await cameraState()).camera_blocked) {
+    return; /* the note says it is locked */
   }
-  keyrow.hidden = true;
   mode = 'camera';
   shot.style.transform = `rotate(${turn}deg)`;
-  hint.textContent = 'Live camera. The Tab5 shows "Camera live" while you watch.';
-  shot.onerror = () => {
+  hint.textContent = 'Live camera. The Tab5 screen is red while you watch, with a button to lock it.';
+  status.textContent = '';
+  shot.onerror = async () => {
     if (mode !== 'camera') return;
-    status.textContent = 'camera not available (wrong key, or someone else is watching)';
-    localStorage.removeItem('tab5key');
+    const st = await cameraState();
+    status.textContent = st.camera_blocked ? 'The camera was locked on the Tab5.'
+      : 'Camera not available (someone else may be watching).';
     showScreen();
   };
-  shot.src = 'camera.mjpg?key=' + encodeURIComponent(key);
+  shot.src = 'camera.mjpg';
+  /* locking on the Tab5 ends the stream; the picture would just freeze, so check now and then */
+  clearInterval(camWatch);
+  camWatch = setInterval(async () => {
+    if (mode !== 'camera') return clearInterval(camWatch);
+    if ((await cameraState()).camera_blocked) {
+      status.textContent = 'The camera was locked on the Tab5.';
+      showScreen();
+    }
+  }, 3000);
 }
 
 function showScreen() {
@@ -135,21 +157,11 @@ function showScreen() {
   refresh();
 }
 
-const keyrow = document.getElementById('keyrow');
-const keyInput = document.getElementById('key');
-function saveKey() {
-  if (!keyInput.value) return;
-  localStorage.setItem('tab5key', keyInput.value);
-  keyInput.value = '';
-  showCamera();
-}
-document.getElementById('keyok').addEventListener('click', saveKey);
-keyInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') saveKey(); });
 document.getElementById('cam').addEventListener('click', showCamera);
 document.getElementById('screen').addEventListener('click', showScreen);
 document.getElementById('turn').addEventListener('click', () => {
   turn = (turn + 90) % 360;
-  localStorage.setItem('tab5turn', turn);
+  localStorage.setItem('tab5camturn', turn);
   if (mode === 'camera') shot.style.transform = `rotate(${turn}deg)`;
 });
 
@@ -192,7 +204,9 @@ document.querySelector('[data-act=shot]').addEventListener('click', refresh);
 /* live view: a new picture about once a second while the page is visible */
 setInterval(() => { if (document.getElementById('auto').checked && !document.hidden) refresh(); }, 1000);
 setInterval(info, 10000);
+setInterval(() => { if (!document.hidden && mode === 'screen') cameraState(); }, 5000);
 info();
+cameraState();
 refresh();
 </script>
 </body>

@@ -62,17 +62,23 @@ changes. It runs a small web server on port 80 (LAN only):
 | `POST /scroll?y=` | scroll the dashboard to a position; `?dy=` scrolls by that much (the open details panel, else the dashboard) |
 | `POST /rotate?deg=` | `0`, `90`, `180`, `270` or `auto` |
 | `GET /sd/...` | files on the microSD card (FAT32; exFAT is not supported); a folder lists `name<TAB>size` |
-| `GET /camera.jpg` | one photo from the front camera (`X-Token` header or `?key=`) |
-| `GET /camera.mjpg` | live camera, MJPEG at about 7–10 fps (`?key=`, `?q=` quality); one viewer at a time |
+| `GET /camera.jpg` | one photo from the front camera (403 while locked on the Tab5) |
+| `GET /camera.mjpg` | live camera, MJPEG at about 7–10 fps (`?q=` quality); one viewer at a time |
 | `POST /ota` | new firmware in the body, header `X-Token: <OTA_TOKEN>` |
 
 ### Live camera
 
-The front camera (SC202CS, 1280×720) only runs while someone watches; the Tab5 then shows a red
-**Camera live** pill in its header. Watching needs the Tab5 key (`OTA_TOKEN`): the page asks for it
-once and keeps it in that browser. From outside home, open the page through homepi's Tailscale
-address (`https://homepi.<tailnet>.ts.net:8446`, the Tab5 tile on the homepi dashboard); from
-home the tile links straight to `tab5.local`.
+The front camera (SC202CS, 1280×720) runs only while someone watches, from home (`tab5.local`) or
+through Tailscale (homepi's Tab5 tile, `https://homepi.<tailnet>.ts.net:8446`; from home that tile
+links straight to `tab5.local`). No key: only the LAN and the tailnet reach it.
+
+- While anyone watches, the Tab5 screen turns **red** ("Camera is on", who is watching) with a
+  **Lock camera** button.
+- Locked, the header shows **Camera locked**; tapping it offers *Unlock camera* or *Keep locked*
+  (also under the battery pill → *Camera*). Only a finger on the Tab5 changes it: `/tap` presses are
+  ignored there, and the lock survives restarts (NVS). The web page says when it is locked.
+- The picture follows how the Tab5 is held: each frame is turned to match the screen rotation by the
+  P4's PPA before JPEG encoding (`CAMERA_UPRIGHT_ROT` in `config.h`).
 
 Espressif's colour tuning for this sensor makes the picture green indoors on this chip revision
 (the white-balance gains push its colour matrix past the ISP's limit), so `firmware/camera/sc202cs.json`

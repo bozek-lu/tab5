@@ -26,6 +26,10 @@
 
 /* Poland: CET/CEST */
 /* Name on the LAN: http://tab5.local (mDNS) and the DHCP host name */
+/* Camera: the screen rotation at which the (flipped) sensor picture is upright; for other rotations
+ * frames are turned by the difference (counter-clockwise, like LVGL turns the dashboard) */
+#define CAMERA_UPRIGHT_ROT 270
+
 #define TAB5_HOSTNAME "tab5"
 
 #define LOCAL_TZ          "CET-1CEST,M3.5.0,M10.5.0/3"

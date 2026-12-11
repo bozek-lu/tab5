@@ -20,6 +20,8 @@ void ui_tap(int x, int y);
 void ui_scroll_to(int y);
 /* Scroll by dy pixels (positive = further down), e.g. from a mouse wheel on the web page */
 void ui_scroll_by(int dy);
+/* What the screen shows, for screenshots: the red camera warning while it covers the screen */
+lv_obj_t *ui_shown_object(void);
 void ui_force_rotation(int deg); /* -1: follow the motion sensor */
 int ui_rotation_deg(void);
 bool ui_rotation_forced(void);

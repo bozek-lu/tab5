@@ -27,6 +27,8 @@
 
 #include <dirent.h>
 #include <sys/stat.h>
+#include "lwip/inet.h"
+#include "lwip/sockets.h"
 
 static const char *TAG = "remote";
 
@@ -126,6 +128,10 @@ static esp_err_t info_get(httpd_req_t *req)
 	char bt[64];
 	battery_text(&b, bt, sizeof bt);
 	n += snprintf(out + n, 1024 - n, "battery %s (%.2f V, %+.0f mA)\n", bt, b.volts, b.ma);
+	n += snprintf(out + n, 1024 - n, "camera %s\n",
+	              camera_blocked() ? "locked on the Tab5 (only the Tab5 can unlock it)"
+	              : camera_live()  ? "on: someone is watching"
+	                               : "unlocked (GET /camera.mjpg)");
 	sdcard_status(out + n, 1024 - n);
 	esp_err_t err = send_text(req, out);
 	free(out);
@@ -136,7 +142,7 @@ static esp_err_t info_get(httpd_req_t *req)
 static esp_err_t screenshot_jpg_get(httpd_req_t *req)
 {
 	bsp_display_lock(0);
-	lv_draw_buf_t *snap = lv_snapshot_take(lv_screen_active(), LV_COLOR_FORMAT_RGB888);
+	lv_draw_buf_t *snap = lv_snapshot_take(ui_shown_object(), LV_COLOR_FORMAT_RGB888);
 	bsp_display_unlock();
 	if (!snap) {
 		httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "snapshot failed (memory?)");
@@ -179,36 +185,49 @@ static esp_err_t screenshot_jpg_get(httpd_req_t *req)
 	return err;
 }
 
-/* The camera needs the Tab5's key (OTA_TOKEN): header X-Token or ?key=, so guests on the LAN
- * cannot open it. A browser <img> cannot send headers, hence the query form. */
-static bool camera_key_ok(httpd_req_t *req)
+/* The camera is open to the LAN and the tailnet (through homepi's proxy) without a key: only the
+ * user's devices reach either. It can be blocked on the Tab5 itself, and the Tab5 covers its screen
+ * in red while anyone watches. Returns false (and answers) when blocked. */
+static bool camera_allowed(httpd_req_t *req)
 {
-	char key[80] = "";
-	if (strlen(OTA_TOKEN) == 0) {
-		httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "camera off: set OTA_TOKEN in secrets.h");
+	if (camera_blocked()) {
+		httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "camera is locked on the Tab5 (it can only be unlocked there)");
 		return false;
 	}
-	if (httpd_req_get_hdr_value_str(req, "X-Token", key, sizeof key) != ESP_OK) {
-		size_t qlen = httpd_req_get_url_query_len(req);
-		char *q = qlen ? malloc(qlen + 1) : NULL;
-		if (q && httpd_req_get_url_query_str(req, q, qlen + 1) == ESP_OK) {
-			httpd_query_key_value(q, "key", key, sizeof key);
+	/* Who: homepi's proxy passes the original address on in X-Forwarded-For */
+	char who[64] = "", fwd[48] = "";
+	if (httpd_req_get_hdr_value_str(req, "X-Forwarded-For", fwd, sizeof fwd) == ESP_OK && fwd[0]) {
+		char *comma = strchr(fwd, ',');
+		if (comma) {
+			*comma = 0;
 		}
-		free(q);
+		snprintf(who, sizeof who, "%s (%s)", fwd, strncmp(fwd, "100.", 4) == 0 ? "Tailscale" : "through homepi");
+	} else {
+		struct sockaddr_storage addr;
+		socklen_t len = sizeof addr;
+		if (getpeername(httpd_req_to_sockfd(req), (struct sockaddr *)&addr, &len) == 0) {
+			if (addr.ss_family == AF_INET) {
+				inet_ntop(AF_INET, &((struct sockaddr_in *)&addr)->sin_addr, who, sizeof who);
+			} else if (addr.ss_family == AF_INET6) {
+				struct sockaddr_in6 *a6 = (struct sockaddr_in6 *)&addr;
+				if (IN6_IS_ADDR_V4MAPPED(&a6->sin6_addr)) {
+					inet_ntop(AF_INET, &a6->sin6_addr.un.u32_addr[3], who, sizeof who);
+				} else {
+					inet_ntop(AF_INET6, &a6->sin6_addr, who, sizeof who);
+				}
+			}
+		}
 	}
-	if (strcmp(key, OTA_TOKEN) != 0) {
-		httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "camera needs the Tab5 key");
-		return false;
-	}
+	camera_set_viewer(who);
 	return true;
 }
 
 #define CAM_OUT_SIZE (400 * 1024)
 
-/* GET /camera.jpg?key=: one photo (the first frames are skipped while exposure settles) */
+/* GET /camera.jpg: one photo (the first frames are skipped while exposure settles) */
 static esp_err_t camera_jpg_get(httpd_req_t *req)
 {
-	if (!camera_key_ok(req)) {
+	if (!camera_allowed(req)) {
 		return ESP_FAIL;
 	}
 	size_t cap = 0;
@@ -217,7 +236,7 @@ static esp_err_t camera_jpg_get(httpd_req_t *req)
 	uint32_t size = 0;
 	if (err == ESP_OK) {
 		for (int i = 0; i < 15 && err == ESP_OK; i++) {
-			err = camera_jpeg(out, cap, &size, query_int(req, "q", 80, NULL, 0));
+			err = camera_jpeg(out, cap, &size, query_int(req, "q", 80, NULL, 0), ui_rotation_deg());
 		}
 		camera_release();
 	}
@@ -233,7 +252,7 @@ static esp_err_t camera_jpg_get(httpd_req_t *req)
 	return err;
 }
 
-/* GET /camera.mjpg?key=: live MJPEG (about 10 frames a second), streamed from its own task so the
+/* GET /camera.mjpg: live MJPEG (about 10 frames a second), streamed from its own task so the
  * web server stays free for other requests. One viewer at a time. */
 static volatile bool s_cam_streaming;
 
@@ -252,7 +271,7 @@ static void camera_stream_task(void *arg)
 		while (err == ESP_OK) {
 			int64_t t0 = esp_timer_get_time();
 			uint32_t size = 0;
-			err = camera_jpeg(out, cap, &size, quality);
+			err = camera_jpeg(out, cap, &size, quality, ui_rotation_deg());
 			if (err == ESP_OK) {
 				int n = snprintf(part, sizeof part,
 				                 "\r\n--tab5frame\r\nContent-Type: image/jpeg\r\nContent-Length: %lu\r\n\r\n",
@@ -261,6 +280,9 @@ static void camera_stream_task(void *arg)
 			}
 			if (err == ESP_OK) {
 				err = httpd_resp_send_chunk(req, (const char *)out, size);
+			}
+			if (err == ESP_OK && camera_blocked()) {
+				err = ESP_ERR_NOT_ALLOWED; /* locked on the Tab5 while streaming */
 			}
 			int64_t left = 100000 - (esp_timer_get_time() - t0);
 			if (left > 0) {
@@ -280,7 +302,7 @@ static void camera_stream_task(void *arg)
 
 static esp_err_t camera_mjpg_get(httpd_req_t *req)
 {
-	if (!camera_key_ok(req)) {
+	if (!camera_allowed(req)) {
 		return ESP_FAIL;
 	}
 	if (s_cam_streaming) {
@@ -328,6 +350,7 @@ static esp_err_t status_json_get(httpd_req_t *req)
 	cJSON_AddNumberToObject(bj, "ma", roundf(b.ma));
 	cJSON_AddStringToObject(j, "sd", sd);
 	cJSON_AddBoolToObject(j, "camera_live", camera_live());
+	cJSON_AddBoolToObject(j, "camera_blocked", camera_blocked());
 	char *s = cJSON_PrintUnformatted(j);
 	cJSON_Delete(j);
 	if (!s) {
@@ -484,7 +507,7 @@ static void put32(uint8_t *p, uint32_t v)
 static esp_err_t screenshot_get(httpd_req_t *req)
 {
 	bsp_display_lock(0);
-	lv_draw_buf_t *snap = lv_snapshot_take(lv_screen_active(), LV_COLOR_FORMAT_RGB888);
+	lv_draw_buf_t *snap = lv_snapshot_take(ui_shown_object(), LV_COLOR_FORMAT_RGB888);
 	bsp_display_unlock();
 	if (!snap) {
 		httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "snapshot failed (memory?)");

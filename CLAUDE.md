@@ -34,7 +34,8 @@ before pushing.
 - `ui.c`: tiles, layouts for landscape/portrait, details panels, rotation, simulated taps; after `docs/home.png`
 - `remote.c`: web server (info, log, screenshot, tap, scroll, rotate, OTA); `orient.c`: BMI270 orientation
 - `sdcard.c`: microSD mount after Wi-Fi (shares the SD host with the C6: card slot 0, C6 slot 1)
-- `camera.c`: front camera through esp_video (V4L2), opened only while watched; `jpegenc.c`: shared hardware JPEG encoder
+- `camera.c`: front camera through esp_video (V4L2), opened only while watched, turned with the PPA to the screen
+  rotation; lock in NVS, changed only by real touches (`real_touch()` in ui.c rejects `/tap`); `jpegenc.c`: shared hardware JPEG encoder
   (screenshots and camera). Tuning file: `firmware/camera/sc202cs.json` (neutral colour matrix, see README)
 - `battery.c`: INA226 battery reading, charging on (raw I2C to expander 0x44; never the driver, it resets the chip and powers off the C6)
 - `web/index.html`: the page served at `/` to browsers (relative links: homepi proxies it under the tailnet)

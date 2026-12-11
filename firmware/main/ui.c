@@ -59,6 +59,7 @@ typedef enum {
 	DET_RECEIPTS,
 	DET_DEVICES,
 	DET_DIET,
+	DET_CAMERA,
 } detail_t;
 
 static lv_display_t *s_disp;
@@ -147,6 +148,7 @@ static void set(lv_obj_t *label, const char *s)
 }
 
 static void open_detail(detail_t d);
+static void close_detail(lv_event_t *e);
 
 static void tile_clicked(lv_event_t *e)
 {
@@ -381,10 +383,9 @@ static void build_header(int W)
 	ui.updated = text(left, font_15, C_MUTED, 0, 0, "");
 	lv_obj_t *right = row(hdr, 10);
 	lv_obj_align(right, LV_ALIGN_RIGHT_MID, -MARGIN, 0);
-	/* shown only while someone watches the camera (GET /camera.mjpg) */
-	ui.cam = pill(right, 40, &ui.cam_dot, DET_NONE);
-	lv_label_set_text(ui.cam, "Camera live");
-	lv_obj_set_style_text_color(ui.cam, C_BAD, 0);
+	/* shown only while the camera is locked; tap it to unlock or keep it locked */
+	ui.cam = pill(right, 40, &ui.cam_dot, DET_CAMERA);
+	lv_label_set_text(ui.cam, "Camera locked");
 	lv_obj_add_flag(lv_obj_get_parent(ui.cam), LV_OBJ_FLAG_HIDDEN);
 	ui.batt = pill(right, 40, &ui.batt_dot, DET_DEVICE);
 	ui.wifi = pill(right, 40, &ui.wifi_dot, DET_DEVICE);
@@ -588,6 +589,142 @@ static void fill_diet(void)
 	}
 	int rows = (n + cols - 1) / cols;
 	lv_obj_set_height(t, 58 + rows * block_h + (rows - 1) * GAP + 12);
+}
+
+/* ======================= camera warning and switch ======================= */
+
+static lv_indev_t *s_touch_indev;
+static lv_obj_t *s_cam_warn, *s_cam_who;
+
+/* The camera switch only obeys a finger on the Tab5: /tap (remote) presses come from another input */
+static bool real_touch(lv_event_t *e)
+{
+	lv_indev_t *i = lv_event_get_indev(e);
+	if (!i) {
+		i = lv_indev_active();
+	}
+	if (s_touch_indev && i == s_touch_indev) {
+		return true;
+	}
+	ESP_LOGW(TAG, "camera switch: ignored a remote tap");
+	return false;
+}
+
+static void close_detail_async(void *arg)
+{
+	close_detail(NULL);
+}
+
+static void open_camera_async(void *arg)
+{
+	open_detail(DET_CAMERA);
+}
+
+/* Camera panel buttons: user data 1 = lock, 0 = unlock, 2 = keep as it is (just close) */
+static void cam_choice_cb(lv_event_t *e)
+{
+	int choice = (int)(intptr_t)lv_event_get_user_data(e);
+	if (choice != 2) {
+		if (!real_touch(e)) {
+			return;
+		}
+		camera_set_blocked(choice == 1);
+	}
+	lv_async_call(close_detail_async, NULL); /* not from inside the panel's own event */
+}
+
+/* "Camera: ..." row in the Tab5 details opens the camera panel */
+static void cam_row_cb(lv_event_t *e)
+{
+	lv_async_call(open_camera_async, NULL);
+}
+
+static void cam_block_cb(lv_event_t *e)
+{
+	if (!real_touch(e)) {
+		return;
+	}
+	camera_set_blocked(true);
+	lv_obj_add_flag(s_cam_warn, LV_OBJ_FLAG_HIDDEN);
+	ESP_LOGW(TAG, "camera locked from the red warning");
+}
+
+/* Full-screen red cover while anyone watches the camera, above everything (top layer); it also
+ * swallows taps, so the dashboard cannot be used meanwhile, only the camera blocked */
+static void cam_warning_build(void)
+{
+	s_cam_warn = lv_obj_create(lv_layer_top());
+	lv_obj_remove_style_all(s_cam_warn);
+	lv_obj_set_size(s_cam_warn, lv_pct(100), lv_pct(100));
+	lv_obj_set_style_bg_color(s_cam_warn, lv_color_hex(0xb3261e), 0);
+	lv_obj_set_style_bg_opa(s_cam_warn, LV_OPA_COVER, 0);
+	lv_obj_set_style_pad_all(s_cam_warn, 40, 0);
+	lv_obj_set_flex_flow(s_cam_warn, LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_flex_align(s_cam_warn, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_style_pad_row(s_cam_warn, 22, 0);
+	lv_obj_add_flag(s_cam_warn, LV_OBJ_FLAG_CLICKABLE);
+	lv_obj_remove_flag(s_cam_warn, LV_OBJ_FLAG_SCROLLABLE);
+
+	lv_obj_t *l = lv_label_create(s_cam_warn);
+	lv_obj_set_style_text_font(l, font_44, 0);
+	lv_obj_set_style_text_color(l, lv_color_white(), 0);
+	lv_label_set_text(l, "Camera is on");
+
+	l = lv_label_create(s_cam_warn);
+	lv_obj_set_style_text_font(l, font_22, 0);
+	lv_obj_set_style_text_color(l, lv_color_white(), 0);
+	lv_label_set_text(l, "Someone is watching through the front camera");
+
+	s_cam_who = lv_label_create(s_cam_warn);
+	lv_obj_set_style_text_font(s_cam_who, font_20, 0);
+	lv_obj_set_style_text_color(s_cam_who, lv_color_hex(0xffd6d2), 0);
+	lv_label_set_text(s_cam_who, "");
+
+	lv_obj_t *b = lv_obj_create(s_cam_warn);
+	lv_obj_remove_style_all(b);
+	lv_obj_set_size(b, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+	lv_obj_set_style_pad_hor(b, 44, 0);
+	lv_obj_set_style_pad_ver(b, 22, 0);
+	lv_obj_set_style_margin_top(b, 18, 0);
+	lv_obj_set_style_radius(b, 999, 0);
+	lv_obj_set_style_bg_color(b, lv_color_white(), 0);
+	lv_obj_set_style_bg_color(b, lv_color_hex(0xffd6d2), LV_STATE_PRESSED);
+	lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+	lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+	lv_obj_set_ext_click_area(b, 16);
+	lv_obj_add_event_cb(b, cam_block_cb, LV_EVENT_CLICKED, NULL);
+	l = lv_label_create(b);
+	lv_obj_set_style_text_font(l, font_26, 0);
+	lv_obj_set_style_text_color(l, lv_color_hex(0xb3261e), 0);
+	lv_label_set_text(l, "Lock camera");
+
+	l = lv_label_create(s_cam_warn);
+	lv_obj_set_style_text_font(l, font_17, 0);
+	lv_obj_set_style_text_color(l, lv_color_hex(0xffd6d2), 0);
+	lv_label_set_text(l, "Locking stops it at once. To unlock it later, tap \"Camera locked\" at the top.");
+
+	lv_obj_add_flag(s_cam_warn, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void cam_warning_update(void)
+{
+	if (!s_cam_warn) {
+		return;
+	}
+	if (camera_live() && !camera_blocked()) {
+		char who[64], buf[96];
+		camera_viewer(who, sizeof who);
+		snprintf(buf, sizeof buf, who[0] ? "Watching from %s" : "", who);
+		if (strcmp(lv_label_get_text(s_cam_who), buf) != 0) {
+			lv_label_set_text(s_cam_who, buf);
+		}
+		if (lv_obj_has_flag(s_cam_warn, LV_OBJ_FLAG_HIDDEN)) {
+			ESP_LOGW(TAG, "camera on: red warning shown");
+			lv_obj_remove_flag(s_cam_warn, LV_OBJ_FLAG_HIDDEN);
+		}
+	} else {
+		lv_obj_add_flag(s_cam_warn, LV_OBJ_FLAG_HIDDEN);
+	}
 }
 
 /* ======================= details panel ======================= */
@@ -949,9 +1086,77 @@ static void detail_diet(void)
 	d_text(buf, C_MUTED);
 }
 
+static void cam_button(lv_obj_t *parent, const char *text, bool primary, int choice)
+{
+	lv_obj_t *b = lv_obj_create(parent);
+	lv_obj_remove_style_all(b);
+	lv_obj_set_size(b, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+	lv_obj_set_style_pad_hor(b, 32, 0);
+	lv_obj_set_style_pad_ver(b, 18, 0);
+	lv_obj_set_style_radius(b, 999, 0);
+	lv_obj_set_style_bg_color(b, primary ? C_ACCENT : C_PANEL2, 0);
+	lv_obj_set_style_bg_color(b, C_LINE, LV_STATE_PRESSED);
+	lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+	lv_obj_set_style_border_color(b, C_LINE, 0);
+	lv_obj_set_style_border_width(b, primary ? 0 : 1, 0);
+	lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+	lv_obj_set_ext_click_area(b, 10);
+	lv_obj_add_event_cb(b, cam_choice_cb, LV_EVENT_CLICKED, (void *)(intptr_t)choice);
+	lv_obj_t *l = lv_label_create(b);
+	lv_obj_set_style_text_font(l, font_22, 0);
+	lv_obj_set_style_text_color(l, primary ? lv_color_hex(0x0b1220) : C_TEXT, 0);
+	lv_label_set_text(l, text);
+}
+
+/* Lock / unlock the camera. Only a finger on the Tab5 changes it (remote /tap presses are ignored). */
+static void detail_camera(void)
+{
+	bool locked = camera_blocked();
+	d_text(locked ? "The camera is locked: nobody can watch through it, from home or through Tailscale. "
+	                "The tab5.local page says it is locked."
+	              : "The camera is unlocked: it can be watched from home (tab5.local) and through Tailscale "
+	                "(homepi). While anyone watches, this screen turns red, with a button to lock it.",
+	       C_TEXT);
+	d_text("Only this screen can lock or unlock it.", C_MUTED);
+	lv_obj_t *r = lv_obj_create(s_body);
+	lv_obj_remove_style_all(r);
+	lv_obj_set_size(r, lv_pct(100), LV_SIZE_CONTENT);
+	lv_obj_set_style_pad_top(r, 24, 0);
+	lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW_WRAP);
+	lv_obj_set_style_pad_column(r, 16, 0);
+	lv_obj_set_style_pad_row(r, 16, 0);
+	lv_obj_remove_flag(r, LV_OBJ_FLAG_SCROLLABLE);
+	if (locked) {
+		cam_button(r, "Unlock camera", true, 0);
+		cam_button(r, "Keep locked", false, 2);
+	} else {
+		cam_button(r, "Lock camera", true, 1);
+		cam_button(r, "Keep unlocked", false, 2);
+	}
+}
+
 static void detail_device(void)
 {
 	char buf[160];
+	/* Camera row: opens the camera panel (lock / unlock) */
+	bool locked = camera_blocked();
+	lv_obj_t *b = lv_obj_create(s_body);
+	lv_obj_remove_style_all(b);
+	lv_obj_set_size(b, lv_pct(100), LV_SIZE_CONTENT);
+	lv_obj_set_style_pad_all(b, 16, 0);
+	lv_obj_set_style_margin_bottom(b, 10, 0);
+	lv_obj_set_style_radius(b, 14, 0);
+	lv_obj_set_style_bg_color(b, C_PANEL2, 0);
+	lv_obj_set_style_bg_color(b, C_LINE, LV_STATE_PRESSED);
+	lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+	lv_obj_set_style_border_color(b, C_LINE, 0);
+	lv_obj_set_style_border_width(b, 1, 0);
+	lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+	lv_obj_add_event_cb(b, cam_row_cb, LV_EVENT_CLICKED, NULL);
+	lv_obj_t *l = lv_label_create(b);
+	lv_obj_set_style_text_font(l, font_20, 0);
+	lv_obj_set_style_text_color(l, C_TEXT, 0);
+	lv_label_set_text(l, locked ? "Camera: locked  ›" : "Camera: unlocked  ›");
 	struct tm tm;
 	if (time_ok(&tm)) {
 		strftime(buf, sizeof buf, "%Y-%m-%d %H:%M:%S (synced over NTP)", &tm);
@@ -1019,7 +1224,7 @@ static const char *const DETAIL_TITLE[] = {
 	[DET_DEVICE] = "This Tab5",     [DET_SOURCES] = "Data from homepi", [DET_WEATHER] = "Weather",
 	[DET_PI] = "Raspberry Pi",      [DET_CLAUDE] = "Claude",            [DET_BUDGET] = "Budget",
 	[DET_PIANO] = "Piano songs",    [DET_PANDORA] = "Pandora",          [DET_LOTTO] = "Lotto",
-	[DET_RECEIPTS] = "Receipts",    [DET_DEVICES] = "Devices on the LAN", [DET_DIET] = "Diet",
+	[DET_RECEIPTS] = "Receipts",    [DET_DEVICES] = "Devices on the LAN", [DET_DIET] = "Diet", [DET_CAMERA] = "Camera",
 };
 
 static void open_detail(detail_t d)
@@ -1085,6 +1290,7 @@ static void open_detail(detail_t d)
 		d_table(doc(SRC_RECEIPTS), RECEIPTS_KV, sizeof RECEIPTS_KV / sizeof RECEIPTS_KV[0]);
 		break;
 	case DET_DEVICES: detail_devices(); break;
+	case DET_CAMERA: detail_camera(); break;
 	case DET_DIET: detail_diet(); break;
 	default: break;
 	}
@@ -1363,12 +1569,13 @@ static void tick(lv_timer_t *t)
 		}
 	}
 
-	set_dot(ui.cam_dot, C_BAD);
-	if (camera_live()) {
+	set_dot(ui.cam_dot, C_MUTED);
+	if (camera_blocked()) {
 		lv_obj_remove_flag(lv_obj_get_parent(ui.cam), LV_OBJ_FLAG_HIDDEN);
 	} else {
 		lv_obj_add_flag(lv_obj_get_parent(ui.cam), LV_OBJ_FLAG_HIDDEN);
 	}
+	cam_warning_update();
 
 	batt_info_t bi = battery_info();
 	char bt[64];
@@ -1445,6 +1652,14 @@ void ui_tap(int x, int y)
 	s_tap_reads = 3;
 }
 
+lv_obj_t *ui_shown_object(void)
+{
+	if (s_cam_warn && !lv_obj_has_flag(s_cam_warn, LV_OBJ_FLAG_HIDDEN)) {
+		return s_cam_warn;
+	}
+	return lv_screen_active();
+}
+
 void ui_scroll_by(int dy)
 {
 	s_scroll_by += dy;
@@ -1476,6 +1691,7 @@ void ui_init(lv_display_t *disp, homepi_docs_t *docs)
 	s_docs = docs;
 
 	lv_indev_t *touch = bsp_display_get_input_dev();
+	s_touch_indev = touch;
 	if (touch) {
 		s_touch_read = lv_indev_get_read_cb(touch);
 		lv_indev_set_read_cb(touch, touch_read);
@@ -1486,6 +1702,7 @@ void ui_init(lv_display_t *disp, homepi_docs_t *docs)
 	lv_indev_set_display(vtap, disp);
 
 	apply_rotation(s_rot);
+	cam_warning_build();
 	lv_timer_create(tick, 500, NULL);
 	tick(NULL);
 }

@@ -1,6 +1,7 @@
 #include "camera.h"
 
 #include <fcntl.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -13,6 +14,10 @@
 #include "freertos/semphr.h"
 #include "jpegenc.h"
 #include "linux/videodev2.h"
+#include "nvs.h"
+#include "config.h"
+#include "driver/ppa.h"
+#include "esp_heap_caps.h"
 
 static const char *TAG = "camera";
 
@@ -103,8 +108,61 @@ static esp_err_t open_stream(void)
 	return ESP_OK;
 }
 
+static volatile int s_blocked = -1; /* -1: not read from NVS yet */
+static char s_viewer[64];
+
+bool camera_blocked(void)
+{
+	if (s_blocked < 0) {
+		uint8_t v = 0;
+		nvs_handle_t h;
+		if (nvs_open("camera", NVS_READONLY, &h) == ESP_OK) {
+			nvs_get_u8(h, "blocked", &v);
+			nvs_close(h);
+		}
+		s_blocked = v;
+	}
+	return s_blocked > 0;
+}
+
+void camera_set_blocked(bool blocked)
+{
+	s_blocked = blocked;
+	nvs_handle_t h;
+	if (nvs_open("camera", NVS_READWRITE, &h) == ESP_OK) {
+		nvs_set_u8(h, "blocked", blocked);
+		nvs_commit(h);
+		nvs_close(h);
+	}
+	ESP_LOGW(TAG, "camera %s on the device", blocked ? "blocked" : "allowed");
+}
+
+/* Own small lock: the frame lock can be held for a whole frame, and the UI reads this every tick */
+static portMUX_TYPE s_viewer_mux = portMUX_INITIALIZER_UNLOCKED;
+
+void camera_set_viewer(const char *who)
+{
+	char tmp[sizeof s_viewer];
+	snprintf(tmp, sizeof tmp, "%s", who ? who : "");
+	portENTER_CRITICAL(&s_viewer_mux);
+	memcpy(s_viewer, tmp, sizeof s_viewer);
+	portEXIT_CRITICAL(&s_viewer_mux);
+}
+
+void camera_viewer(char *out, size_t size)
+{
+	char tmp[sizeof s_viewer];
+	portENTER_CRITICAL(&s_viewer_mux);
+	memcpy(tmp, s_viewer, sizeof tmp);
+	portEXIT_CRITICAL(&s_viewer_mux);
+	snprintf(out, size, "%s", tmp);
+}
+
 esp_err_t camera_acquire(void)
 {
+	if (camera_blocked()) {
+		return ESP_ERR_NOT_ALLOWED;
+	}
 	lock();
 	esp_err_t err = ESP_OK;
 	if (s_fd < 0) {
@@ -135,7 +193,54 @@ bool camera_live(void)
 	return s_users > 0;
 }
 
-esp_err_t camera_jpeg(uint8_t *out, size_t cap, uint32_t *size, int quality)
+/* Turning a frame (PPA, the P4's 2D engine) into a buffer of its own */
+static ppa_client_handle_t s_ppa;
+static uint8_t *s_rot_buf;
+static size_t s_rot_size;
+
+static const uint8_t *turn_frame(const uint8_t *in, int ccw, uint32_t *w, uint32_t *h)
+{
+	if (ccw == 0 || s_fmt != V4L2_PIX_FMT_RGB565) {
+		return in;
+	}
+	if (!s_ppa) {
+		ppa_client_config_t c = {.oper_type = PPA_OPERATION_SRM, .max_pending_trans_num = 1};
+		if (ppa_register_client(&c, &s_ppa) != ESP_OK) {
+			return in;
+		}
+	}
+	size_t need = ((size_t)s_w * s_h * 2 + 127) & ~(size_t)127;
+	if (s_rot_size < need) {
+		heap_caps_free(s_rot_buf);
+		s_rot_buf = heap_caps_aligned_calloc(128, 1, need, MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA);
+		s_rot_size = s_rot_buf ? need : 0;
+		if (!s_rot_buf) {
+			return in;
+		}
+	}
+	bool swap = ccw == 90 || ccw == 270;
+	uint32_t ow = swap ? s_h : s_w, oh = swap ? s_w : s_h;
+	ppa_srm_oper_config_t op = {
+		.in = {.buffer = in, .pic_w = s_w, .pic_h = s_h, .block_w = s_w, .block_h = s_h,
+		       .srm_cm = PPA_SRM_COLOR_MODE_RGB565},
+		.out = {.buffer = s_rot_buf, .buffer_size = s_rot_size, .pic_w = ow, .pic_h = oh,
+		        .srm_cm = PPA_SRM_COLOR_MODE_RGB565},
+		.rotation_angle = ccw == 90    ? PPA_SRM_ROTATION_ANGLE_90
+		                  : ccw == 180 ? PPA_SRM_ROTATION_ANGLE_180
+		                               : PPA_SRM_ROTATION_ANGLE_270,
+		.scale_x = 1.0f,
+		.scale_y = 1.0f,
+		.mode = PPA_TRANS_MODE_BLOCKING,
+	};
+	if (ppa_do_scale_rotate_mirror(s_ppa, &op) != ESP_OK) {
+		return in;
+	}
+	*w = ow;
+	*h = oh;
+	return s_rot_buf;
+}
+
+esp_err_t camera_jpeg(uint8_t *out, size_t cap, uint32_t *size, int quality, int screen_rot)
 {
 	lock();
 	if (s_fd < 0) {
@@ -145,14 +250,18 @@ esp_err_t camera_jpeg(uint8_t *out, size_t cap, uint32_t *size, int quality)
 	struct v4l2_buffer b = {.type = V4L2_BUF_TYPE_VIDEO_CAPTURE, .memory = V4L2_MEMORY_MMAP};
 	esp_err_t err = ioctl(s_fd, VIDIOC_DQBUF, &b) == 0 ? ESP_OK : ESP_FAIL;
 	if (err == ESP_OK) {
+		int ccw = ((screen_rot - CAMERA_UPRIGHT_ROT) % 360 + 360) % 360;
+		uint32_t w = s_w, h = s_h;
+		const uint8_t *src = turn_frame(s_buf[b.index], ccw, &w, &h);
 		jpeg_encode_cfg_t cfg = {
-			.width = s_w,
-			.height = s_h,
+			.width = w,
+			.height = h,
 			.src_type = s_fmt == V4L2_PIX_FMT_RGB24 ? JPEG_ENCODE_IN_FORMAT_RGB888 : JPEG_ENCODE_IN_FORMAT_RGB565,
 			.sub_sample = JPEG_DOWN_SAMPLING_YUV420,
 			.image_quality = quality,
 		};
-		err = jpegenc_encode(&cfg, s_buf[b.index], b.bytesused ? b.bytesused : s_buf_len, out, cap, size);
+		size_t in_size = src == s_buf[b.index] ? (b.bytesused ? b.bytesused : s_buf_len) : (size_t)w * h * 2;
+		err = jpegenc_encode(&cfg, src, in_size, out, cap, size);
 		ioctl(s_fd, VIDIOC_QBUF, &b);
 	}
 	unlock();
