@@ -98,7 +98,9 @@ brightness are in `firmware/main/config.h`.
 ## Wi-Fi
 
 Copy `firmware/main/secrets.example.h` to `firmware/main/secrets.h` (git-ignored) and fill in
-`WIFI_SSID` and `WIFI_PASSWORD` (and `OTA_TOKEN`, below). Without it the dashboard still runs and shows
+`WIFI_SSID` and `WIFI_PASSWORD` (and `OTA_TOKEN`, below), `HOMEPI_HOST` (homepi's LAN IP; empty means
+`homepi.local`) and `HOME_LATITUDE` / `HOME_LONGITUDE` (forecast location; empty means no forecast). These stay
+out of the repo. Without it the dashboard still runs and shows
 "Wi-Fi not set up".
 
 A build with `secrets.h` also stores these in NVS; a build without it (GitHub's, installed with

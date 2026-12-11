@@ -8,6 +8,7 @@
 #include <time.h>
 
 #include "bsp/m5stack_tab5.h"
+#include "creds.h"
 #include "config.h"
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
@@ -1248,7 +1249,7 @@ static void detail_sources(void)
 		}
 		d_kv(HOMEPI_SRC_NAME[i], buf);
 	}
-	snprintf(buf, sizeof buf, "Every %d s from %s; forecast every %d min.", REFRESH_SECONDS, HOMEPI_HOST,
+	snprintf(buf, sizeof buf, "Every %d s from %s; forecast every %d min.", REFRESH_SECONDS, creds_homepi(),
 	         FORECAST_SECONDS / 60);
 	d_text(buf, C_MUTED);
 }

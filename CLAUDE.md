@@ -39,14 +39,14 @@ since a broken push reaches the device (a build that cannot get online rolls bac
 - `camera.c`: front camera through esp_video (V4L2), opened only while watched, turned with the PPA to the screen
   rotation; lock in NVS, changed only by the touch screen (`real_touch()` in ui.c); `jpegenc.c`: shared hardware JPEG encoder
   (screenshots and camera). Tuning file: `firmware/camera/sc202cs.json` (neutral colour matrix, see README)
-- `creds.c`: Wi-Fi and OTA key from secrets.h, kept in NVS for builds without it (GitHub's releases)
+- `creds.c`: private settings from secrets.h (Wi-Fi, OTA key, homepi address, forecast location), kept in NVS for builds without it (GitHub's releases)
 - `events.c`: numbered events (NVS seq, SD `/sdcard/tab5/events.jsonl`, last 64 in PSRAM) for `GET /events.json`;
   homepi turns them into Telegram alerts and `notifications.json` (Alerts pill, `SRC_ALERTS`)
 - `remote.c` `POST /update`: installs the `firmware-latest` GitHub release (`FIRMWARE_URL`) with esp_https_ota
 - `battery.c`: INA226 battery reading, charging on (raw I2C to expander 0x44; never the driver, it resets the chip and powers off the C6)
 - `web/index.html`: the page served at `/` to browsers (relative links: homepi proxies it under the tailnet)
 - `fonts.c`: Tiny TTF fonts
-- `config.h`: non-secret settings; `secrets.h` (ignored) holds Wi-Fi
+- `config.h`: non-secret settings; `secrets.h` (ignored) holds Wi-Fi, the OTA key, homepi's address and the forecast location
 
 ## Rules
 
@@ -56,5 +56,6 @@ since a broken push reaches the device (a build that cannot get online rolls bac
 - Hold the LVGL lock (`bsp_display_lock`) around every `lv_*` call outside LVGL timers/events.
 - Montserrat has no emoji: `homepi.c` strips emoji and symbols from the Pi's strings.
 - Never commit `secrets.h`, flash dumps (`*.bin`) or tokens. The repo is meant to be public-safe:
-  no people's names, account holder names or exact home coordinates (same rule as raspberry-projects).
+  no people's names, account holder names, home location (not even city level), Tailscale names or LAN
+  addresses (same rule as raspberry-projects; docs write `homepi.<tailnet>.ts.net` and `<homepi>`).
 - Keep esp_hosted on 1.4.x unless the C6 slave firmware is updated (it shipped with 1.4.1).

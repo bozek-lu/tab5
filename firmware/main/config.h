@@ -8,17 +8,26 @@
 #include "secrets.example.h"
 #endif
 
-/* homepi on the LAN (an IP avoids needing mDNS on the Tab5) */
-#define HOMEPI_HOST       "<homepi>"
-#define HOMEPI_STATUS_URL "http://" HOMEPI_HOST "/status/"          /* Homepage public/ JSON files */
-#define HOMEPI_GLANCES    "http://" HOMEPI_HOST ":61208/api/4/"           /* + quicklook, containers */
-#define HOMEPI_SONGS      "http://" HOMEPI_HOST ":8095/songs.json"
+/* homepi's address and the forecast location are private: secrets.h, kept in NVS (creds.c) */
+#ifndef HOMEPI_HOST
+#define HOMEPI_HOST ""
+#endif
+#ifndef HOME_LATITUDE
+#define HOME_LATITUDE ""
+#endif
+#ifndef HOME_LONGITUDE
+#define HOME_LONGITUDE ""
+#endif
+/* On homepi (host from creds_homepi()) */
+#define HOMEPI_STATUS_PATH "/status/"            /* Homepage public/ JSON files */
+#define HOMEPI_GLANCES     ":61208/api/4/"       /* + quicklook, containers */
+#define HOMEPI_SONGS       ":8095/songs.json"
 
 #define REFRESH_SECONDS   30
 
-/* Hourly/daily forecast straight from Open-Meteo, city-level coordinates (same as the Pi's weather.py) */
-#define FORECAST_URL "https://api.open-meteo.com/v1/forecast?latitude=<lat>&longitude=<lon>" \
-	"&timezone=Europe%2FWarsaw&forecast_days=3" \
+/* Hourly/daily forecast straight from Open-Meteo for HOME_LATITUDE/HOME_LONGITUDE (secrets.h); a printf format */
+#define FORECAST_URL "https://api.open-meteo.com/v1/forecast?latitude=%s&longitude=%s" \
+	"&timezone=Europe%%2FWarsaw&forecast_days=3" \
 	"&hourly=temperature_2m,precipitation_probability,precipitation,weather_code,wind_speed_10m" \
 	"&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum," \
 	"precipitation_probability_max,wind_speed_10m_max,sunrise,sunset"

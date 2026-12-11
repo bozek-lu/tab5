@@ -8,27 +8,23 @@
 
 static const char *TAG = "creds";
 
-static char s_ssid[33], s_pass[65], s_token[80];
+enum { C_SSID, C_PASS, C_TOKEN, C_HOMEPI, C_LAT, C_LON, C_COUNT };
+
+static const struct {
+	const char *key;
+	const char *compiled; /* from secrets.h, "" when not set there */
+	const char *fallback; /* when neither secrets.h nor NVS has it */
+} ITEMS[C_COUNT] = {
+	[C_SSID] = {"ssid", WIFI_SSID, ""},
+	[C_PASS] = {"pass", WIFI_PASSWORD, ""},
+	[C_TOKEN] = {"token", OTA_TOKEN, ""},
+	[C_HOMEPI] = {"homepi", HOMEPI_HOST, "homepi.local"},
+	[C_LAT] = {"lat", HOME_LATITUDE, ""},
+	[C_LON] = {"lon", HOME_LONGITUDE, ""},
+};
+
+static char s_val[C_COUNT][80];
 static bool s_loaded;
-
-static void get(nvs_handle_t h, const char *key, char *out, size_t size)
-{
-	size_t len = size;
-	if (nvs_get_str(h, key, out, &len) != ESP_OK) {
-		out[0] = 0;
-	}
-}
-
-/* Store a compiled-in value when it differs from what NVS holds */
-static void keep(nvs_handle_t h, const char *key, const char *value, char *out, size_t size)
-{
-	char old[80];
-	get(h, key, old, sizeof old);
-	if (strcmp(old, value) != 0) {
-		nvs_set_str(h, key, value);
-	}
-	strlcpy(out, value, size);
-}
 
 static void load(void)
 {
@@ -37,41 +33,45 @@ static void load(void)
 	}
 	s_loaded = true;
 	nvs_handle_t h;
-	if (nvs_open("creds", NVS_READWRITE, &h) != ESP_OK) {
-		strlcpy(s_ssid, WIFI_SSID, sizeof s_ssid);
-		strlcpy(s_pass, WIFI_PASSWORD, sizeof s_pass);
-		strlcpy(s_token, OTA_TOKEN, sizeof s_token);
-		return;
+	bool nvs = nvs_open("creds", NVS_READWRITE, &h) == ESP_OK;
+	bool changed = false;
+	for (int i = 0; i < C_COUNT; i++) {
+		char stored[80] = "";
+		size_t len = sizeof stored;
+		if (nvs && nvs_get_str(h, ITEMS[i].key, stored, &len) != ESP_OK) {
+			stored[0] = 0;
+		}
+		if (ITEMS[i].compiled[0]) {
+			/* set in secrets.h: it wins, and NVS keeps a copy for builds without it */
+			strlcpy(s_val[i], ITEMS[i].compiled, sizeof s_val[i]);
+			if (nvs && strcmp(stored, ITEMS[i].compiled) != 0) {
+				nvs_set_str(h, ITEMS[i].key, ITEMS[i].compiled);
+				changed = true;
+			}
+		} else {
+			strlcpy(s_val[i], stored[0] ? stored : ITEMS[i].fallback, sizeof s_val[i]);
+		}
 	}
-	if (strlen(WIFI_SSID) > 0) {
-		/* built with secrets.h: it wins, and NVS keeps a copy for builds without it */
-		keep(h, "ssid", WIFI_SSID, s_ssid, sizeof s_ssid);
-		keep(h, "pass", WIFI_PASSWORD, s_pass, sizeof s_pass);
-		keep(h, "token", OTA_TOKEN, s_token, sizeof s_token);
-		nvs_commit(h);
-	} else {
-		get(h, "ssid", s_ssid, sizeof s_ssid);
-		get(h, "pass", s_pass, sizeof s_pass);
-		get(h, "token", s_token, sizeof s_token);
-		ESP_LOGI(TAG, "no secrets.h in this build: Wi-Fi %s from NVS", s_ssid[0] ? "set up" : "not set up");
+	if (nvs) {
+		if (changed) {
+			nvs_commit(h);
+		}
+		nvs_close(h);
 	}
-	nvs_close(h);
+	ESP_LOGI(TAG, "Wi-Fi %s, homepi %s, forecast %s", s_val[C_SSID][0] ? "set up" : "not set up",
+	         s_val[C_HOMEPI], s_val[C_LAT][0] ? "on" : "off (no location)");
 }
 
-const char *creds_ssid(void)
-{
-	load();
-	return s_ssid;
-}
+#define GETTER(name, idx)                                                                                     \
+	const char *name(void)                                                                                    \
+	{                                                                                                          \
+		load();                                                                                                \
+		return s_val[idx];                                                                                     \
+	}
 
-const char *creds_password(void)
-{
-	load();
-	return s_pass;
-}
-
-const char *creds_ota_token(void)
-{
-	load();
-	return s_token;
-}
+GETTER(creds_ssid, C_SSID)
+GETTER(creds_password, C_PASS)
+GETTER(creds_ota_token, C_TOKEN)
+GETTER(creds_homepi, C_HOMEPI)
+GETTER(creds_latitude, C_LAT)
+GETTER(creds_longitude, C_LON)

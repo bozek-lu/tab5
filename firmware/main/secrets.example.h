@@ -12,3 +12,10 @@
  * Any long random string, e.g. python -c "import secrets; print(secrets.token_urlsafe(24))"
  */
 #define OTA_TOKEN     ""
+
+/* homepi's address on your LAN (use its IP: the Tab5 trusts its proxy by address). Empty = homepi.local */
+#define HOMEPI_HOST    ""
+
+/* Forecast location, e.g. "52.23" and "21.01" (two decimals is city level). Empty = no forecast */
+#define HOME_LATITUDE  ""
+#define HOME_LONGITUDE ""

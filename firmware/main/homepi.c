@@ -1,3 +1,4 @@
+#include "creds.h"
 #include "homepi.h"
 
 #include <stdio.h>
@@ -16,19 +17,34 @@ const char *const HOMEPI_SRC_NAME[SRC_COUNT] = {
 	"receipts.json", "devices.json", "songs.json", "diet.json", "Open-Meteo forecast", "notifications.json",
 };
 
-static const char *const URLS[SRC_COUNT] = {
-	HOMEPI_STATUS_URL "status.json",
+/* Paths on homepi (its address is private: creds_homepi()); the forecast is built in url_for() */
+static const char *const PATHS[SRC_COUNT] = {
+	HOMEPI_STATUS_PATH "status.json",
 	HOMEPI_GLANCES "quicklook",
 	HOMEPI_GLANCES "containers",
-	HOMEPI_STATUS_URL "finance.json",
-	HOMEPI_STATUS_URL "lotto.json",
-	HOMEPI_STATUS_URL "receipts.json",
-	HOMEPI_STATUS_URL "devices.json",
+	HOMEPI_STATUS_PATH "finance.json",
+	HOMEPI_STATUS_PATH "lotto.json",
+	HOMEPI_STATUS_PATH "receipts.json",
+	HOMEPI_STATUS_PATH "devices.json",
 	HOMEPI_SONGS,
-	HOMEPI_STATUS_URL "diet.json",
-	FORECAST_URL,
-	HOMEPI_STATUS_URL "notifications.json",
+	HOMEPI_STATUS_PATH "diet.json",
+	NULL,
+	HOMEPI_STATUS_PATH "notifications.json",
 };
+
+/* false when the source cannot be fetched (no forecast location set up) */
+static bool url_for(int i, char *out, size_t size)
+{
+	if (i == SRC_FORECAST) {
+		if (!creds_latitude()[0] || !creds_longitude()[0]) {
+			return false;
+		}
+		snprintf(out, size, FORECAST_URL, creds_latitude(), creds_longitude());
+		return true;
+	}
+	snprintf(out, size, "http://%s%s", creds_homepi(), PATHS[i]);
+	return true;
+}
 
 /* GET a URL into a malloc'd, NUL-terminated buffer. NULL on any error or non-200 status. */
 static char *http_get(const char *url)
@@ -127,8 +143,12 @@ void homepi_fetch(cJSON *fresh[SRC_COUNT], bool tried[SRC_COUNT])
 		if (i == SRC_FORECAST && forecast_at && now - forecast_at < FORECAST_SECONDS) {
 			continue;
 		}
+		char url[512];
+		if (!url_for(i, url, sizeof url)) {
+			continue;
+		}
 		tried[i] = true;
-		char *body = http_get(URLS[i]);
+		char *body = http_get(url);
 		if (!body) {
 			continue;
 		}

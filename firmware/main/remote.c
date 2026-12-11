@@ -216,7 +216,7 @@ static bool camera_allowed(httpd_req_t *req)
 			}
 		}
 	}
-	bool from_homepi = strcmp(peer, HOMEPI_HOST) == 0;
+	bool from_homepi = strcmp(peer, creds_homepi()) == 0;
 	if (from_homepi && httpd_req_get_hdr_value_str(req, "X-Forwarded-For", fwd, sizeof fwd) == ESP_OK && fwd[0]) {
 		char *comma = strchr(fwd, ',');
 		if (comma) {
