@@ -6,6 +6,7 @@
  *   POST /tap?x=&y=   simulated tap (screen coordinates as shown)
  *   POST /scroll?y=   scroll the dashboard to a position
  *   POST /rotate?deg= 0, 90, 180, 270 or auto (follow the motion sensor)
+ *   GET  /sd/...      files on the microSD card (folders list name<TAB>size)
  *   POST /ota         new firmware (.bin) in the body, header X-Token: OTA_TOKEN from secrets.h
  */
 #pragma once

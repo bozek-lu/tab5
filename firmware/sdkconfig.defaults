@@ -52,3 +52,7 @@ CONFIG_LWIP_MAX_SOCKETS=16
 # Updates over Wi-Fi: a new build that never reaches "valid" is rolled back on the next boot
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
+
+# microSD: long file names
+CONFIG_FATFS_LFN_HEAP=y
+CONFIG_FATFS_MAX_LFN=255

@@ -15,7 +15,7 @@ idf.py build
 idf.py -p COM3 flash monitor   # Tab5 USB-C; COM3 on the user's Windows PC
 ```
 
-Prefer updating over Wi-Fi: `python scripts/ota.py tab5.local` (reads OTA_TOKEN from secrets.h,
+Prefer updating over Wi-Fi: `python scripts/ota.py` (host `tab5.local`; reads OTA_TOKEN from secrets.h,
 never prints it). Check results remotely: `GET /log`, `GET /screenshot` (BMP, half size),
 `POST /tap?x=&y=` in screen coordinates, `POST /rotate?deg=`; see README. USB (`idf.py -p COM3 flash`)
 is only needed when the partition table changes or OTA is broken. `idf.py monitor` needs a real
@@ -33,6 +33,7 @@ before pushing.
 - `homepi.c`: fetches every source into whole cJSON documents (`homepi_docs_t`), strips emoji
 - `ui.c`: tiles, layouts for landscape/portrait, details panels, rotation, simulated taps; after `docs/home.png`
 - `remote.c`: web server (info, log, screenshot, tap, scroll, rotate, OTA); `orient.c`: BMI270 orientation
+- `sdcard.c`: microSD mount after Wi-Fi (shares the SD host with the C6: card slot 0, C6 slot 1)
 - `fonts.c`: Tiny TTF fonts
 - `config.h`: non-secret settings; `secrets.h` (ignored) holds Wi-Fi
 

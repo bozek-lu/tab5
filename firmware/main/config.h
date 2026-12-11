@@ -25,6 +25,9 @@
 #define FORECAST_SECONDS  1800
 
 /* Poland: CET/CEST */
+/* Name on the LAN: http://tab5.local (mDNS) and the DHCP host name */
+#define TAB5_HOSTNAME "tab5"
+
 #define LOCAL_TZ          "CET-1CEST,M3.5.0,M10.5.0/3"
 
 /* Updates over Wi-Fi need OTA_TOKEN in secrets.h; without it the update endpoint is off */
@@ -42,7 +45,7 @@
  * Screen rotation for gravity along each accelerometer axis (orient.c). Native panel is portrait;
  * if the picture ends up upside down in some position, swap the pair for that axis.
  */
-#define IMU_ROT_X_POS 270
-#define IMU_ROT_X_NEG 90
+#define IMU_ROT_X_POS 90
+#define IMU_ROT_X_NEG 270 /* lying in landscape reads x = -1 g; 90 showed upside down */
 #define IMU_ROT_Y_POS 0
 #define IMU_ROT_Y_NEG 180

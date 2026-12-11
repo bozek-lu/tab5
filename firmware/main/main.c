@@ -17,6 +17,7 @@
 #include "nvs_flash.h"
 #include "orient.h"
 #include "remote.h"
+#include "sdcard.h"
 #include "ui.h"
 #include "wifi.h"
 
@@ -62,6 +63,7 @@ static void homepi_task(void *arg)
 		}
 		if (!server) {
 			server = remote_start() == ESP_OK;
+			sdcard_start(); /* after Wi-Fi: both use the SD host (C6 on slot 1, card on slot 0) */
 		}
 		check_new_build(server);
 

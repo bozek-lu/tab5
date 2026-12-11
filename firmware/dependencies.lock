@@ -383,6 +383,16 @@ dependencies:
     targets:
     - esp32p4
     version: 1.3.4
+  espressif/mdns:
+    component_hash: 2fa43caa78cc170842255bc7bf71f306bc815cae12e9496bfb12372423019ac7
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.0'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.15.1
   espressif/sensor_hub:
     component_hash: ea30db551c34aee2862482abf8b3164dd3855ecb4b4659b1e6878455c9cb9e22
     dependencies:
@@ -472,7 +482,8 @@ direct_dependencies:
 - espressif/esp_hosted
 - espressif/esp_wifi_remote
 - espressif/m5stack_tab5
+- espressif/mdns
 - idf
-manifest_hash: 6ef81cec552a07c2629d41753333d6bc5b728671b5573a95746a2994421b9b9c
+manifest_hash: 75c4363454e486a45b89bf0ca0d27b800d2700bf4acc8973a23be4551201c70a
 target: esp32p4
 version: 2.0.0

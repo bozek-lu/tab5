@@ -17,7 +17,11 @@
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "lvgl.h"
+#include "sdcard.h"
 #include "ui.h"
+
+#include <dirent.h>
+#include <sys/stat.h>
 
 static const char *TAG = "remote";
 
@@ -103,9 +107,77 @@ static esp_err_t info_get(httpd_req_t *req)
 	         (unsigned)esp_get_free_heap_size(), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
 	         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), rssi, ui_rotation_deg(),
 	         ui_rotation_forced() ? " (forced)" : " (auto)", strlen(OTA_TOKEN) ? "enabled" : "off (no OTA_TOKEN)");
+	size_t n = strlen(out);
+	sdcard_status(out + n, 1024 - n);
 	esp_err_t err = send_text(req, out);
 	free(out);
 	return err;
+}
+
+/* GET /sd/<path>: a folder lists its entries (name<TAB>size, folders end in /), a file is sent as is.
+ * Read-only. */
+static esp_err_t sd_get(httpd_req_t *req)
+{
+	if (!sdcard_mounted()) {
+		httpd_resp_set_status(req, "404 Not Found");
+		return send_text(req, "no SD card\n");
+	}
+	const char *rel = req->uri + 3; /* after "/sd" */
+	size_t len = strcspn(rel, "?");
+	char path[256];
+	if (len > sizeof path - 16 || strstr(rel, "..")) {
+		httpd_resp_set_status(req, "400 Bad Request");
+		return send_text(req, "bad path\n");
+	}
+	snprintf(path, sizeof path, "%s%.*s", BSP_SD_MOUNT_POINT, (int)len, rel);
+	while (strlen(path) > strlen(BSP_SD_MOUNT_POINT) && path[strlen(path) - 1] == '/') {
+		path[strlen(path) - 1] = '\0';
+	}
+	bool root = strcmp(path, BSP_SD_MOUNT_POINT) == 0;
+	struct stat st = {0};
+	if (!root && stat(path, &st) != 0) {
+		httpd_resp_set_status(req, "404 Not Found");
+		return send_text(req, "not found\n");
+	}
+	if (root || S_ISDIR(st.st_mode)) {
+		DIR *dir = opendir(path);
+		if (!dir) {
+			httpd_resp_set_status(req, "500 Internal Server Error");
+			return send_text(req, "cannot open folder\n");
+		}
+		httpd_resp_set_type(req, "text/plain; charset=utf-8");
+		char line[300], full[520];
+		struct dirent *e;
+		while ((e = readdir(dir)) != NULL) {
+			bool is_dir = e->d_type == DT_DIR;
+			struct stat es;
+			snprintf(full, sizeof full, "%s/%s", path, e->d_name);
+			long size = (!is_dir && stat(full, &es) == 0) ? (long)es.st_size : 0;
+			if (is_dir) {
+				snprintf(line, sizeof line, "%s/\n", e->d_name);
+			} else {
+				snprintf(line, sizeof line, "%s\t%ld\n", e->d_name, size);
+			}
+			httpd_resp_sendstr_chunk(req, line);
+		}
+		closedir(dir);
+		return httpd_resp_sendstr_chunk(req, NULL);
+	}
+	FILE *f = fopen(path, "rb");
+	if (!f) {
+		httpd_resp_set_status(req, "500 Internal Server Error");
+		return send_text(req, "cannot open file\n");
+	}
+	httpd_resp_set_type(req, "application/octet-stream");
+	char *buf = malloc(16 * 1024);
+	esp_err_t err = buf ? ESP_OK : ESP_ERR_NO_MEM;
+	size_t got;
+	while (err == ESP_OK && (got = fread(buf, 1, 16 * 1024, f)) > 0) {
+		err = httpd_resp_send_chunk(req, buf, got);
+	}
+	free(buf);
+	fclose(f);
+	return err == ESP_OK ? httpd_resp_send_chunk(req, NULL, 0) : err;
 }
 
 static esp_err_t log_get(httpd_req_t *req)
@@ -305,6 +377,7 @@ esp_err_t remote_start(void)
 	cfg.recv_wait_timeout = 30;
 	cfg.send_wait_timeout = 30;
 	cfg.lru_purge_enable = true;
+	cfg.uri_match_fn = httpd_uri_match_wildcard;
 	cfg.max_open_sockets = 4; /* leave sockets for fetching homepi data */
 	httpd_handle_t server;
 	esp_err_t err = httpd_start(&server, &cfg);
@@ -320,10 +393,11 @@ esp_err_t remote_start(void)
 		{.uri = "/scroll", .method = HTTP_POST, .handler = scroll_post},
 		{.uri = "/rotate", .method = HTTP_POST, .handler = rotate_post},
 		{.uri = "/ota", .method = HTTP_POST, .handler = ota_post},
+		{.uri = "/sd*", .method = HTTP_GET, .handler = sd_get},
 	};
 	for (size_t i = 0; i < sizeof uris / sizeof uris[0]; i++) {
 		httpd_register_uri_handler(server, &uris[i]);
 	}
-	ESP_LOGI(TAG, "web server on port 80 (/, /log, /screenshot, /tap, /scroll, /rotate, /ota)");
+	ESP_LOGI(TAG, "web server on port 80 (/, /log, /screenshot, /tap, /scroll, /rotate, /ota, /sd)");
 	return ESP_OK;
 }

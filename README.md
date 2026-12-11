@@ -37,7 +37,8 @@ esp_hosted 1.4.x; moving to esp_hosted 2.x needs the C6 firmware updated first.
 
 ## Updating over Wi-Fi and remote access
 
-The Tab5 runs a small web server on port 80 (LAN only):
+The Tab5 answers as **`tab5.local`** (mDNS; also its DHCP host name), so the address survives IP
+changes. It runs a small web server on port 80 (LAN only):
 
 | | |
 |---|---|
@@ -47,12 +48,13 @@ The Tab5 runs a small web server on port 80 (LAN only):
 | `POST /tap?x=&y=` | simulated tap in screen coordinates |
 | `POST /scroll?y=` | scroll the dashboard |
 | `POST /rotate?deg=` | `0`, `90`, `180`, `270` or `auto` |
+| `GET /sd/...` | files on the microSD card (FAT32; exFAT is not supported); a folder lists `name<TAB>size` |
 | `POST /ota` | new firmware in the body, header `X-Token: <OTA_TOKEN>` |
 
 After `idf.py build`, send it with:
 
 ```powershell
-python scripts/ota.py tab5.local
+python scripts/ota.py
 ```
 
 `OTA_TOKEN` lives in `secrets.h` (without it `/ota` is off). The flash has two app slots: a new

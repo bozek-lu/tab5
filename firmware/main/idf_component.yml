@@ -1,4 +1,4 @@
-﻿dependencies:
+dependencies:
   idf:
     version: ">=5.4.2"
   # Tab5 board support: display, touch, backlight, SD card, USB-A host power
@@ -9,3 +9,4 @@
   espressif/esp_wifi_remote: "~1.2.5"
   # IMU for turning the screen with the device (also pulled in by the BSP)
   espressif/bmi270: "^1.1.0"
+  espressif/mdns: "^1.8.0"

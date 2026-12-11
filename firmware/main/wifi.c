@@ -14,12 +14,14 @@
 #include "esp_netif.h"
 #include "esp_netif_sntp.h"
 #include "esp_wifi.h"
+#include "mdns.h"
 
 static const char *TAG = "wifi";
 
 static volatile wifi_state_t s_state = WIFI_STATE_OFF;
 static volatile int s_last_reason;
 static bool s_sntp_started;
+static bool s_mdns_started;
 
 static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
@@ -57,6 +59,13 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 			esp_netif_sntp_init(&sntp);
 			s_sntp_started = true;
 		}
+		if (!s_mdns_started && mdns_init() == ESP_OK) {
+			mdns_hostname_set(TAB5_HOSTNAME);
+			mdns_instance_name_set("Tab5 dashboard");
+			mdns_service_add(NULL, "_http", "_tcp", 80, NULL, 0);
+			s_mdns_started = true;
+			ESP_LOGI(TAG, "reachable as http://%s.local", TAB5_HOSTNAME);
+		}
 	}
 }
 
@@ -70,7 +79,8 @@ esp_err_t tab5_wifi_start(void)
 	if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
 		return err;
 	}
-	esp_netif_create_default_wifi_sta();
+	esp_netif_t *sta = esp_netif_create_default_wifi_sta();
+	esp_netif_set_hostname(sta, TAB5_HOSTNAME);
 
 	wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
 	err = esp_wifi_init(&init);
