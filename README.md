@@ -61,7 +61,7 @@ changes. It runs a small web server on port 80 (LAN only):
 | `POST /scroll?y=` | scroll the dashboard to a position; `?dy=` scrolls by that much (the open details panel, else the dashboard) |
 | `POST /rotate?deg=` | `0`, `90`, `180`, `270` or `auto` |
 | `GET /sd/...` | files on the microSD card (FAT32; exFAT is not supported); a folder lists `name<TAB>size` |
-| `GET /camera.jpg` | one photo from the front camera (403 while locked on the Tab5) |
+| `GET /camera.jpg` | one 1600×1200 photo from the front camera (`?q=` quality, default 92; 403 while locked) |
 | `GET /camera.mjpg` | live camera, MJPEG at about 7–10 fps (`?q=` quality); one viewer at a time |
 | `POST /ota` | new firmware in the body, header `X-Token: <OTA_TOKEN>` |
 
@@ -79,9 +79,12 @@ links straight to `tab5.local`). No key: only the LAN and the tailnet reach it.
 - The picture follows how the Tab5 is held: each frame is turned to match the screen rotation by the
   P4's PPA before JPEG encoding (`CAMERA_UPRIGHT_ROT` in `config.h`).
 
+The sensor runs at its full 1600×1200 (RAW10): `/camera.jpg` gives a 2 MP photo (quality 92, about
+0.5 MB, good enough for a receipt), the live view runs at about 5–6 fps.
+
 Espressif's colour tuning for this sensor makes the picture green indoors on this chip revision
-(the white-balance gains push its colour matrix past the ISP's limit), so `firmware/camera/sc202cs.json`
-uses a neutral colour matrix; white balance and exposure still run.
+(the white-balance gains push its colour matrix past the ISP's ±4 limit), so `firmware/camera/sc202cs.json`
+uses a milder matrix (40% of Espressif's 5000 K one) and a little more saturation.
 
 After `idf.py build`, send it with:
 

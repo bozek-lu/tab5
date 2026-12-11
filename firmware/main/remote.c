@@ -222,7 +222,7 @@ static bool camera_allowed(httpd_req_t *req)
 	return true;
 }
 
-#define CAM_OUT_SIZE (400 * 1024)
+#define CAM_OUT_SIZE (1024 * 1024) /* a 1600x1200 photo at quality 92 is up to ~700 KB */
 
 /* GET /camera.jpg: one photo (the first frames are skipped while exposure settles) */
 static esp_err_t camera_jpg_get(httpd_req_t *req)
@@ -236,7 +236,7 @@ static esp_err_t camera_jpg_get(httpd_req_t *req)
 	uint32_t size = 0;
 	if (err == ESP_OK) {
 		for (int i = 0; i < 15 && err == ESP_OK; i++) {
-			err = camera_jpeg(out, cap, &size, query_int(req, "q", 80, NULL, 0), ui_rotation_deg());
+			err = camera_jpeg(out, cap, &size, query_int(req, "q", 92, NULL, 0), ui_rotation_deg());
 		}
 		camera_release();
 	}
