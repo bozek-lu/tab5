@@ -1,0 +1,9 @@
+dependencies:
+  idf:
+    version: ">=5.4.2"
+  # Tab5 board support: display, touch, backlight, SD card, USB-A host power
+  espressif/m5stack_tab5: "^1.2.0~1"
+  # Wi-Fi through the onboard ESP32-C6. The C6 ships with esp_hosted slave firmware 1.4.1,
+  # so the host side stays on 1.4.x (newer hosts need the C6 updated first).
+  espressif/esp_hosted: "~1.4.0"
+  espressif/esp_wifi_remote: "~1.2.5"

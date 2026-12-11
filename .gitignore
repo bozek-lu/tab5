@@ -1,0 +1,26 @@
+# Secrets: never commit. Wi-Fi credentials stay in firmware/main/secrets.h (see secrets.example.h).
+.env
+*.env
+.env.*
+secrets.h
+*.pem
+*.key
+
+# ESP-IDF build output
+build/
+sdkconfig
+sdkconfig.old
+managed_components/
+eim_config.toml
+
+# Flash backups (contain the device's Wi-Fi settings and calibration)
+*.bin
+
+# Noise
+__pycache__/
+*.pyc
+*.log
+*.bak*
+*.orig*
+.vscode/
+.DS_Store

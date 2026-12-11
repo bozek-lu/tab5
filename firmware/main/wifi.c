@@ -1,0 +1,116 @@
+/*
+ * Wi-Fi for the Tab5. The ESP32-P4 has no radio: esp_wifi_remote forwards the normal esp_wifi
+ * API to the onboard ESP32-C6 over SDIO (esp_hosted), so the code below is plain ESP-IDF.
+ */
+#include "wifi.h"
+
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "config.h"
+#include "esp_event.h"
+#include "esp_log.h"
+#include "esp_netif.h"
+#include "esp_netif_sntp.h"
+#include "esp_wifi.h"
+
+static const char *TAG = "wifi";
+
+static volatile wifi_state_t s_state = WIFI_STATE_OFF;
+static volatile int s_last_reason;
+static bool s_sntp_started;
+
+static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+	if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
+		if (strlen(WIFI_SSID) == 0) {
+			/* No network set up yet: scan once to show the C6 radio works */
+			s_state = WIFI_STATE_NOT_SET_UP;
+			esp_wifi_scan_start(NULL, false);
+			return;
+		}
+		s_state = WIFI_STATE_CONNECTING;
+		esp_wifi_connect();
+	} else if (base == WIFI_EVENT && id == WIFI_EVENT_SCAN_DONE) {
+		uint16_t n = 0;
+		esp_wifi_scan_get_ap_num(&n);
+		esp_wifi_clear_ap_list();
+		ESP_LOGI(TAG, "ESP32-C6 radio works: %u networks in range", n);
+	} else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+		const wifi_event_sta_disconnected_t *d = data;
+		s_last_reason = d->reason;
+		if (s_state == WIFI_STATE_CONNECTED) {
+			ESP_LOGW(TAG, "disconnected (reason %d), reconnecting", d->reason);
+		} else {
+			ESP_LOGW(TAG, "could not connect to \"%s\" (reason %d), retrying", WIFI_SSID, d->reason);
+		}
+		s_state = WIFI_STATE_CONNECTING;
+		esp_wifi_connect();
+	} else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+		const ip_event_got_ip_t *e = data;
+		ESP_LOGI(TAG, "connected, IP " IPSTR, IP2STR(&e->ip_info.ip));
+		s_last_reason = 0;
+		s_state = WIFI_STATE_CONNECTED;
+		if (!s_sntp_started) {
+			esp_sntp_config_t sntp = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
+			esp_netif_sntp_init(&sntp);
+			s_sntp_started = true;
+		}
+	}
+}
+
+esp_err_t tab5_wifi_start(void)
+{
+	setenv("TZ", LOCAL_TZ, 1);
+	tzset();
+
+	ESP_ERROR_CHECK(esp_netif_init());
+	esp_err_t err = esp_event_loop_create_default();
+	if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+		return err;
+	}
+	esp_netif_create_default_wifi_sta();
+
+	wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
+	err = esp_wifi_init(&init);
+	if (err != ESP_OK) {
+		ESP_LOGE(TAG, "esp_wifi_init failed (%s): is the ESP32-C6 responding?", esp_err_to_name(err));
+		s_state = WIFI_STATE_FAILED;
+		return err;
+	}
+
+	ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_event, NULL));
+	ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_event, NULL));
+
+	wifi_config_t cfg = {0};
+	strlcpy((char *)cfg.sta.ssid, WIFI_SSID, sizeof cfg.sta.ssid);
+	strlcpy((char *)cfg.sta.password, WIFI_PASSWORD, sizeof cfg.sta.password);
+	cfg.sta.threshold.authmode = strlen(WIFI_PASSWORD) ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+	cfg.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
+
+	ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+	ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &cfg));
+	err = esp_wifi_start();
+	if (err != ESP_OK) {
+		ESP_LOGE(TAG, "esp_wifi_start failed: %s", esp_err_to_name(err));
+		s_state = WIFI_STATE_FAILED;
+		return err;
+	}
+	if (strlen(WIFI_SSID) == 0) {
+		ESP_LOGW(TAG, "no Wi-Fi set up: copy main/secrets.example.h to main/secrets.h and fill it in");
+	} else {
+		ESP_LOGI(TAG, "connecting to \"%s\"", WIFI_SSID);
+	}
+	return ESP_OK;
+}
+
+wifi_state_t tab5_wifi_state(void)
+{
+	return s_state;
+}
+
+int tab5_wifi_last_reason(void)
+{
+	return s_last_reason;
+}
