@@ -24,6 +24,7 @@
 #include <string.h>
 #include "remote.h"
 #include "sdcard.h"
+#include "talk.h"
 #include "ui.h"
 #include "wifi.h"
 
@@ -152,5 +153,6 @@ void app_main(void)
 	bsp_display_unlock();
 
 	tab5_wifi_start();
+	talk_start();
 	xTaskCreate(homepi_task, "homepi", 8192, NULL, 4, NULL);
 }

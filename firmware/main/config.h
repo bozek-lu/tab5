@@ -22,6 +22,7 @@
 #define HOMEPI_STATUS_PATH "/status/"            /* Homepage public/ JSON files */
 #define HOMEPI_GLANCES     ":61208/api/4/"       /* + quicklook, containers */
 #define HOMEPI_SONGS       ":8095/songs.json"
+#define HOMEPI_TALK_PORT   8099                  /* walkie-talkie relay (talk.c) */
 
 #define REFRESH_SECONDS   30
 

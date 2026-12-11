@@ -24,6 +24,7 @@
 #include "camera.h"
 #include "jpegenc.h"
 #include "sdcard.h"
+#include "talk.h"
 #include <math.h>
 #include "ui.h"
 
@@ -386,6 +387,12 @@ static esp_err_t status_json_get(httpd_req_t *req)
 	cJSON_AddNumberToObject(j, "cpu_mhz", power_cpu_mhz());
 	cJSON_AddStringToObject(j, "wifi_power_save", power_wifi_ps());
 	cJSON_AddBoolToObject(j, "camera_blocked", camera_blocked());
+	talk_info_t tk = talk_info();
+	cJSON *tj = cJSON_AddObjectToObject(j, "talk");
+	cJSON_AddBoolToObject(tj, "connected", tk.connected);
+	cJSON_AddBoolToObject(tj, "mic", tk.mic);
+	cJSON_AddBoolToObject(tj, "do_not_disturb", tk.off);
+	cJSON_AddNumberToObject(tj, "volume", tk.volume);
 	cJSON_AddNumberToObject(j, "events_last", events_last());
 	cJSON_AddBoolToObject(j, "updating", s_updating);
 	char *s = cJSON_PrintUnformatted(j);
@@ -746,6 +753,14 @@ static esp_err_t ota_post(httpd_req_t *req)
 	return ESP_OK;
 }
 
+/* POST /talk/connect: homepi asks us to join the walkie-talkie because someone opened its page. No key:
+ * all it does is connect to homepi; the microphones open only for a finger on Talk. */
+static esp_err_t talk_post(httpd_req_t *req)
+{
+	talk_wake();
+	return send_text(req, "ok\n");
+}
+
 esp_err_t remote_start(void)
 {
 	httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
@@ -774,6 +789,7 @@ esp_err_t remote_start(void)
 		{.uri = "/update", .method = HTTP_POST, .handler = update_post},
 		{.uri = "/scroll", .method = HTTP_POST, .handler = scroll_post},
 		{.uri = "/rotate", .method = HTTP_POST, .handler = rotate_post},
+		{.uri = "/talk/connect", .method = HTTP_POST, .handler = talk_post},
 		{.uri = "/ota", .method = HTTP_POST, .handler = ota_post},
 		{.uri = "/sd/format", .method = HTTP_POST, .handler = sd_format_post},
 		{.uri = "/sd*", .method = HTTP_GET, .handler = sd_get},

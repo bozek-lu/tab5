@@ -11,6 +11,8 @@ ESP32-C6 for Wi-Fi) that turns it into the always-on screen of **homepi**, the R
 - **Battery aware**: charge level and estimated time left on the NP-F550 battery.
 - **Remote**: `tab5.local` shows the screen live (view-only) and the front camera, at home or through
   homepi over Tailscale; updates go over Wi-Fi with rollback.
+- **Walkie-talkie**: hold Talk on the Tab5 to speak to a computer or phone, hold the button on homepi's
+  page to speak to the Tab5. The microphone is on only while a finger holds the button.
 - **Private camera**: it runs only while someone watches, the screen then turns red with a Lock button,
   and only a finger on the Tab5 can lock or unlock it.
 
@@ -36,6 +38,7 @@ flowchart LR
         songs["Piano song server :8095"]
         homepage["Homepage dashboard"]
         proxy["Tab5 proxy :8097<br/>tailnet :8446"]
+        talk["Walkie-talkie relay :8099<br/>https :8447 / :8448"]
         pandora["Pandora Telegram bot"]
     end
     tab5["Tab5 (this firmware)<br/>tab5.local"]
@@ -55,6 +58,8 @@ flowchart LR
     homepage -- "Tab5 tile link" --> phone
     phone -- "view-only screen, live camera" --> proxy
     proxy --> tab5
+    phone <-- "voice, WebSocket" --> talk
+    talk <-- "voice, TCP" --> tab5
 ```
 
 - The Pi's `pi_status.py` gathers everything once a minute into small JSON files; the Tab5 only reads
@@ -148,8 +153,22 @@ changes. It runs a small web server on port 80 (LAN only):
 | `GET /camera.jpg` | one 1600×1200 photo from the front camera (`?q=` quality, default 92; 403 while locked) |
 | `GET /camera.mjpg` | live camera, MJPEG at about 5–6 fps (`?q=` quality); one viewer at a time |
 | `GET /events.json?after=N` | events newer than N (`{"last", "events": [{"seq", "time", "uptime", "type", "text"}]}`) |
+| `POST /talk/connect` | join the walkie-talkie on homepi now (homepi sends it when someone opens the page); it cannot turn the microphone on |
 | `POST /update` | install the latest GitHub release (`firmware-latest`) and restart; no key, it can only fetch that build; once per 5 minutes |
 | `POST /ota` | new firmware in the body, header `X-Token: <OTA_TOKEN>` |
+
+### Walkie-talkie
+
+Tap the **Talk** pill and hold the big button to speak; let go to listen. On the other end is homepi's
+page (Homepage tile "Talk to the Tab5", in a browser on the LAN or the tailnet, see raspberry-projects).
+When someone talks from there, the Tab5 plays it at once, after a short chime, and opens the Talk panel.
+
+- One person talks at a time, so the speaker never feeds the microphones and no echo cancelling is needed.
+- The microphones run only while a finger holds Talk on this screen. Nothing on the network can open them.
+- **Do not disturb** on the panel refuses incoming speech; the page then says so. It and the volume survive restarts.
+- If nobody has the page open when you press Talk, the panel says so and Pandora sends a Telegram message.
+- Sound is 16 kHz mono PCM (256 kbit/s). Wi-Fi power save is off while someone talks and for 10 s after.
+- The link to homepi (`HOMEPI_TALK_PORT`) exists only while a page is open, so it costs no battery otherwise.
 
 ### Live camera
 

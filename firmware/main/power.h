@@ -7,6 +7,8 @@ void power_init(void);
 /* After Wi-Fi has started: turn its power save on (or off while the camera is in use) */
 void power_wifi_ready(void);
 void power_camera(bool live);
+/* Someone is talking through the walkie-talkie: no Wi-Fi power save (it adds up to 0.3 s of delay) */
+void power_voice(bool active);
 /* Current processor speed (MHz) and Wi-Fi power save, for the details panel and status.json */
 int power_cpu_mhz(void);
 const char *power_wifi_ps(void);

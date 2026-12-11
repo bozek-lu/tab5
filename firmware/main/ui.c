@@ -19,6 +19,7 @@
 #include "esp_wifi.h"
 #include "battery.h"
 #include "power.h"
+#include "talk.h"
 #include "camera.h"
 #include "fonts.h"
 #include "orient.h"
@@ -63,6 +64,7 @@ typedef enum {
 	DET_DIET,
 	DET_CAMERA,
 	DET_ALERTS,
+	DET_TALK,
 } detail_t;
 
 static lv_display_t *s_disp;
@@ -86,7 +88,7 @@ static struct {
 	lv_obj_t *meals_title, *meals_kcal, *meal_dot[3], *meal_line[3], *meal_state[3], *meal_name[3];
 	lv_obj_t *budget_title, *fin_updated, *month_out, *top_month, *last_month, *balance;
 	lv_obj_t *song_count, *song_title[3], *song_meta[3];
-	lv_obj_t *claude, *pandora, *lotto, *receipts, *devices, *alerts, *alerts_dot;
+	lv_obj_t *claude, *pandora, *lotto, *receipts, *devices, *alerts, *alerts_dot, *talk, *talk_dot;
 	lv_obj_t *diet_card;
 	int diet_x, diet_y, diet_w;
 	bool landscape;
@@ -523,6 +525,8 @@ static lv_obj_t *build_pills(lv_obj_t *p, int x, int y, int w)
 	/* first, and only while Pandora has flagged something in the last day */
 	ui.alerts = pill(r, 46, &ui.alerts_dot, DET_ALERTS);
 	lv_obj_add_flag(lv_obj_get_parent(ui.alerts), LV_OBJ_FLAG_HIDDEN);
+	ui.talk = pill(r, 46, &ui.talk_dot, DET_TALK);
+	lv_label_set_text(ui.talk, "Talk");
 	ui.pandora = pill(r, 46, NULL, DET_PANDORA);
 	ui.lotto = pill(r, 46, NULL, DET_LOTTO);
 	ui.receipts = pill(r, 46, NULL, DET_RECEIPTS);
@@ -610,7 +614,7 @@ static void fill_diet(void)
 static lv_indev_t *s_touch_indev;
 static lv_obj_t *s_cam_warn, *s_cam_who;
 
-/* The camera lock only obeys the Tab5's own touch screen (there is no remote tapping; this guards
+/* The camera lock and the Talk button only obey the Tab5's own touch screen (there is no remote tapping; this guards
  * against any other input device that might be added later) */
 static bool real_touch(lv_event_t *e)
 {
@@ -621,7 +625,7 @@ static bool real_touch(lv_event_t *e)
 	if (s_touch_indev && i == s_touch_indev) {
 		return true;
 	}
-	ESP_LOGW(TAG, "camera lock: ignored a press that was not a touch");
+	ESP_LOGW(TAG, "ignored a press that was not a touch");
 	return false;
 }
 
@@ -745,6 +749,10 @@ static void cam_warning_update(void)
 /* ======================= details panel ======================= */
 
 static lv_obj_t *s_body;
+/* Walkie-talkie panel (detail_talk), all NULL while it is closed */
+static struct {
+	lv_obj_t *dot, *status, *button, *button_text, *level, *volume, *off, *off_text;
+} s_talk;
 
 static void close_detail(lv_event_t *e)
 {
@@ -755,6 +763,7 @@ static void close_detail(lv_event_t *e)
 		lv_obj_delete(s_overlay);
 		s_overlay = NULL;
 	}
+	memset(&s_talk, 0, sizeof s_talk);
 	s_detail = DET_NONE;
 }
 
@@ -1170,6 +1179,159 @@ static void detail_camera(void)
 	}
 }
 
+/* ---------- walkie-talkie (talk.c) ---------- */
+
+static bool s_talk_auto; /* the panel opened by itself because someone started talking */
+
+static void talk_button_cb(lv_event_t *e)
+{
+	lv_event_code_t code = lv_event_get_code(e);
+	if (code == LV_EVENT_PRESSED) {
+		if (real_touch(e)) {
+			s_talk_auto = false;
+			talk_press(true);
+		}
+	} else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST || code == LV_EVENT_DELETE) {
+		talk_press(false); /* also when the panel closes or the screen turns under the finger */
+	}
+}
+
+/* user data: -10 / +10 volume, 0 = do not disturb on or off */
+static void talk_setting_cb(lv_event_t *e)
+{
+	int step = (int)(intptr_t)lv_event_get_user_data(e);
+	talk_info_t t = talk_info();
+	if (!real_touch(e)) {
+		return;
+	}
+	s_talk_auto = false;
+	if (step) {
+		talk_set_volume(t.volume + step);
+	} else {
+		talk_set_off(!t.off);
+	}
+}
+
+static lv_obj_t *talk_small_button(lv_obj_t *parent, const char *label, int step, lv_obj_t **text_out)
+{
+	lv_obj_t *b = lv_obj_create(parent);
+	lv_obj_remove_style_all(b);
+	lv_obj_set_size(b, LV_SIZE_CONTENT, 64);
+	lv_obj_set_style_min_width(b, 64, 0);
+	lv_obj_set_style_pad_hor(b, 24, 0);
+	lv_obj_set_style_radius(b, 32, 0);
+	lv_obj_set_style_bg_color(b, C_PANEL2, 0);
+	lv_obj_set_style_bg_color(b, C_LINE, LV_STATE_PRESSED);
+	lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+	lv_obj_set_style_border_color(b, C_LINE, 0);
+	lv_obj_set_style_border_width(b, 1, 0);
+	lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_add_event_cb(b, talk_setting_cb, LV_EVENT_CLICKED, (void *)(intptr_t)step);
+	lv_obj_t *l = text(b, font_22, C_TEXT, 0, 0, label);
+	lv_obj_center(l);
+	if (text_out) {
+		*text_out = l;
+	}
+	return b;
+}
+
+static void set_if_changed(lv_obj_t *label, const char *s)
+{
+	if (strcmp(lv_label_get_text(label), s) != 0) {
+		lv_label_set_text(label, s);
+	}
+}
+
+static void talk_update(void)
+{
+	if (s_detail != DET_TALK || !s_talk.button) {
+		return;
+	}
+	talk_info_t t = talk_info();
+	char buf[128];
+	lv_color_t c = C_MUTED;
+	if (t.mic) {
+		strlcpy(buf, "Your microphone is on", sizeof buf);
+		c = C_BAD;
+	} else if (t.incoming) {
+		snprintf(buf, sizeof buf, "%s is talking", t.who);
+		c = C_ACCENT;
+	} else if (t.note[0]) {
+		strlcpy(buf, t.note, sizeof buf);
+		c = C_WARN;
+	} else if (t.off) {
+		strlcpy(buf, "Do not disturb: nobody can talk to this Tab5", sizeof buf);
+		c = C_WARN;
+	} else if (t.listeners > 0) {
+		snprintf(buf, sizeof buf, t.listeners == 1 ? "Someone is listening on homepi" : "%d are listening on homepi",
+		         t.listeners);
+		c = C_OK;
+	} else {
+		strlcpy(buf, "Nobody has the page open right now", sizeof buf);
+	}
+	set_if_changed(s_talk.status, buf);
+	set_dot(s_talk.dot, c);
+	lv_obj_set_style_bg_color(s_talk.button, t.mic ? C_BAD : t.incoming ? C_PANEL2 : C_ACCENT, 0);
+	lv_obj_set_style_text_color(s_talk.button_text, t.mic ? lv_color_white() : t.incoming ? C_MUTED : lv_color_hex(0x0b1220), 0);
+	set_if_changed(s_talk.button_text, t.mic ? "Talking… let go to finish" : t.incoming ? "Listening…" : "Hold to talk");
+	lv_bar_set_value(s_talk.level, t.mic ? t.level : 0, LV_ANIM_OFF);
+	snprintf(buf, sizeof buf, "Volume %d%%", t.volume);
+	set_if_changed(s_talk.volume, buf);
+	set_if_changed(s_talk.off_text, t.off ? "Turn off Do not disturb" : "Do not disturb");
+}
+
+/* Every 100 ms: keeps the panel live and opens it when someone starts talking to the Tab5 */
+static void talk_tick(lv_timer_t *timer)
+{
+	talk_info_t t = talk_info();
+	if (t.incoming && s_detail == DET_NONE) {
+		open_detail(DET_TALK);
+		s_talk_auto = true;
+	} else if (s_talk_auto && s_detail == DET_TALK && !t.incoming && !t.mic && t.idle_s > 30) {
+		close_detail(NULL);
+	}
+	talk_update();
+}
+
+static void detail_talk(void)
+{
+	s_talk_auto = false;
+	lv_obj_t *r = row(s_body, 12);
+	s_talk.dot = box(r, 0, 0, 12, 12, C_MUTED, LV_RADIUS_CIRCLE);
+	s_talk.status = text(r, font_22, C_TEXT, 0, 0, "");
+
+	lv_obj_t *b = lv_obj_create(s_body);
+	lv_obj_remove_style_all(b);
+	lv_obj_set_size(b, lv_pct(100), 230);
+	lv_obj_set_style_margin_top(b, 18, 0);
+	lv_obj_set_style_radius(b, 24, 0);
+	lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+	lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLL_CHAIN); /* a moving finger must not scroll the panel and cut us off */
+	lv_obj_add_event_cb(b, talk_button_cb, LV_EVENT_ALL, NULL);
+	s_talk.button = b;
+	s_talk.button_text = text(b, font_34, C_TEXT, 0, 0, "");
+	lv_obj_center(s_talk.button_text);
+
+	s_talk.level = bar(s_body, 0, 0, 100);
+	lv_obj_set_width(s_talk.level, lv_pct(100));
+	lv_obj_set_style_margin_ver(s_talk.level, 14, 0);
+
+	r = row(s_body, 14);
+	lv_obj_set_width(r, lv_pct(100));
+	lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW_WRAP);
+	lv_obj_set_style_pad_row(r, 12, 0);
+	talk_small_button(r, "–", -10, NULL);
+	s_talk.volume = text(r, font_22, C_TEXT, 0, 0, "");
+	talk_small_button(r, "+", 10, NULL);
+	s_talk.off = talk_small_button(r, "", 0, &s_talk.off_text);
+
+	text(s_body, font_17, C_MUTED, 0, 0, "");
+	d_text("Open \"Talk to the Tab5\" on homepi to answer from a computer or phone. "
+	       "The microphone is on only while you hold the button.", C_MUTED);
+	talk_update();
+}
+
 static void detail_device(void)
 {
 	char buf[160];
@@ -1279,6 +1441,7 @@ static const char *const DETAIL_TITLE[] = {
 	[DET_PI] = "Raspberry Pi",      [DET_CLAUDE] = "Claude",            [DET_BUDGET] = "Budget",
 	[DET_PIANO] = "Piano songs",    [DET_PANDORA] = "Pandora",          [DET_LOTTO] = "Lotto",
 	[DET_RECEIPTS] = "Receipts",    [DET_DEVICES] = "Devices on the LAN", [DET_DIET] = "Diet", [DET_CAMERA] = "Camera", [DET_ALERTS] = "Alerts",
+	[DET_TALK] = "Talk",
 };
 
 static void open_detail(detail_t d)
@@ -1346,6 +1509,7 @@ static void open_detail(detail_t d)
 	case DET_DEVICES: detail_devices(); break;
 	case DET_CAMERA: detail_camera(); break;
 	case DET_ALERTS: detail_alerts(); break;
+	case DET_TALK: detail_talk(); break;
 	case DET_DIET: detail_diet(); break;
 	default: break;
 	}
@@ -1359,6 +1523,7 @@ static void build(void)
 	lv_obj_t *scr = lv_screen_active();
 	lv_obj_clean(scr);
 	s_overlay = NULL;
+	memset(&s_talk, 0, sizeof s_talk);
 	memset(&ui, 0, sizeof ui);
 	int W = lv_display_get_horizontal_resolution(s_disp), H = lv_display_get_vertical_resolution(s_disp);
 	ui.landscape = W > H;
@@ -1619,7 +1784,9 @@ static void apply_rotation(int deg)
 	build();
 	refresh_tiles();
 	if (open != DET_NONE) {
+		bool opened_itself = s_talk_auto;
 		open_detail(open);
+		s_talk_auto = opened_itself;
 	}
 	ESP_LOGI(TAG, "screen rotated to %d°", deg);
 }
@@ -1659,6 +1826,10 @@ static void tick(lv_timer_t *t)
 		lv_label_set_text(ui.cam, cam_text);
 	}
 	cam_warning_update();
+
+	talk_info_t tk = talk_info();
+	set_dot(ui.talk_dot, tk.off ? C_WARN : tk.listeners > 0 ? C_OK : C_MUTED);
+	set_if_changed(ui.talk, tk.off ? "Talk · do not disturb" : tk.listeners > 0 ? "Talk · someone is listening" : "Talk");
 
 	batt_info_t bi = battery_info();
 	char bt[64];
@@ -1758,6 +1929,7 @@ void ui_init(lv_display_t *disp, homepi_docs_t *docs)
 	apply_rotation(s_rot);
 	cam_warning_build();
 	lv_timer_create(tick, 500, NULL);
+	lv_timer_create(talk_tick, 100, NULL);
 	tick(NULL);
 }
 
