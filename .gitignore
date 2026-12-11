@@ -11,6 +11,7 @@ build/
 build_*/
 sdkconfig
 sdkconfig.old
+firmware/version.txt
 managed_components/
 eim_config.toml
 

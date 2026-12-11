@@ -23,8 +23,9 @@ is only needed when the partition table changes or OTA is broken. `idf.py monito
 terminal; from a tool, read COM3 with pyserial from the ESP-IDF Python (115200; RTS pulse resets).
 After creating secrets.h for the first time run `idf.py reconfigure` (ccache and __has_include).
 
-CI (`.github/workflows/firmware.yml`) builds every push that touches `firmware/`; run a local build
-before pushing.
+CI (`.github/workflows/firmware.yml`) builds every push that touches `firmware/` and publishes pushes to
+`main` as the release `firmware-latest`, which homepi installs at night: run a local build before pushing,
+since a broken push reaches the device (a build that cannot get online rolls back by itself).
 
 ## Layout
 
@@ -38,6 +39,10 @@ before pushing.
 - `camera.c`: front camera through esp_video (V4L2), opened only while watched, turned with the PPA to the screen
   rotation; lock in NVS, changed only by the touch screen (`real_touch()` in ui.c); `jpegenc.c`: shared hardware JPEG encoder
   (screenshots and camera). Tuning file: `firmware/camera/sc202cs.json` (neutral colour matrix, see README)
+- `creds.c`: Wi-Fi and OTA key from secrets.h, kept in NVS for builds without it (GitHub's releases)
+- `events.c`: numbered events (NVS seq, SD `/sdcard/tab5/events.jsonl`, last 64 in PSRAM) for `GET /events.json`;
+  homepi turns them into Telegram alerts and `notifications.json` (Alerts pill, `SRC_ALERTS`)
+- `remote.c` `POST /update`: installs the `firmware-latest` GitHub release (`FIRMWARE_URL`) with esp_https_ota
 - `battery.c`: INA226 battery reading, charging on (raw I2C to expander 0x44; never the driver, it resets the chip and powers off the C6)
 - `web/index.html`: the page served at `/` to browsers (relative links: homepi proxies it under the tailnet)
 - `fonts.c`: Tiny TTF fonts

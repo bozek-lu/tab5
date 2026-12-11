@@ -1,5 +1,6 @@
 #include "remote.h"
 
+#include "creds.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,6 +29,9 @@
 #include <dirent.h>
 #include <sys/stat.h>
 #include "lwip/inet.h"
+#include "esp_crt_bundle.h"
+#include "esp_https_ota.h"
+#include "events.h"
 #include "lwip/sockets.h"
 
 static const char *TAG = "remote";
@@ -122,7 +126,7 @@ static esp_err_t info_get(httpd_req_t *req)
 	         state == ESP_OTA_IMG_PENDING_VERIFY ? " (pending verify)" : "", esp_timer_get_time() / 1000000,
 	         (unsigned)esp_get_free_heap_size(), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
 	         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), rssi, ui_rotation_deg(),
-	         ui_rotation_forced() ? " (forced)" : " (auto)", strlen(OTA_TOKEN) ? "enabled" : "off (no OTA_TOKEN)");
+	         ui_rotation_forced() ? " (forced)" : " (auto)", strlen(creds_ota_token()) ? "enabled" : "off (no OTA_TOKEN)");
 	size_t n = strlen(out);
 	batt_info_t b = battery_info();
 	char bt[64];
@@ -194,29 +198,40 @@ static bool camera_allowed(httpd_req_t *req)
 		httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "camera is locked on the Tab5 (it can only be unlocked there)");
 		return false;
 	}
-	/* Who: homepi's proxy passes the original address on in X-Forwarded-For */
-	char who[64] = "", fwd[48] = "";
-	if (httpd_req_get_hdr_value_str(req, "X-Forwarded-For", fwd, sizeof fwd) == ESP_OK && fwd[0]) {
+	/* Who is watching. Only homepi is believed about it: its proxy passes the real address on in
+	 * X-Forwarded-For, and Pandora (the bot, on homepi itself) names itself in X-Viewer. Anyone else gets
+	 * their own address shown, so a made-up "Pandora" cannot watch without an alert. */
+	char peer[48] = "", who[64] = "", fwd[48] = "", name[24] = "";
+	struct sockaddr_storage addr;
+	socklen_t len = sizeof addr;
+	if (getpeername(httpd_req_to_sockfd(req), (struct sockaddr *)&addr, &len) == 0) {
+		if (addr.ss_family == AF_INET) {
+			inet_ntop(AF_INET, &((struct sockaddr_in *)&addr)->sin_addr, peer, sizeof peer);
+		} else if (addr.ss_family == AF_INET6) {
+			struct sockaddr_in6 *a6 = (struct sockaddr_in6 *)&addr;
+			if (IN6_IS_ADDR_V4MAPPED(&a6->sin6_addr)) {
+				inet_ntop(AF_INET, &a6->sin6_addr.un.u32_addr[3], peer, sizeof peer);
+			} else {
+				inet_ntop(AF_INET6, &a6->sin6_addr, peer, sizeof peer);
+			}
+		}
+	}
+	bool from_homepi = strcmp(peer, HOMEPI_HOST) == 0;
+	if (from_homepi && httpd_req_get_hdr_value_str(req, "X-Forwarded-For", fwd, sizeof fwd) == ESP_OK && fwd[0]) {
 		char *comma = strchr(fwd, ',');
 		if (comma) {
 			*comma = 0;
 		}
 		snprintf(who, sizeof who, "%s (%s)", fwd, strncmp(fwd, "100.", 4) == 0 ? "Tailscale" : "through homepi");
-	} else {
-		struct sockaddr_storage addr;
-		socklen_t len = sizeof addr;
-		if (getpeername(httpd_req_to_sockfd(req), (struct sockaddr *)&addr, &len) == 0) {
-			if (addr.ss_family == AF_INET) {
-				inet_ntop(AF_INET, &((struct sockaddr_in *)&addr)->sin_addr, who, sizeof who);
-			} else if (addr.ss_family == AF_INET6) {
-				struct sockaddr_in6 *a6 = (struct sockaddr_in6 *)&addr;
-				if (IN6_IS_ADDR_V4MAPPED(&a6->sin6_addr)) {
-					inet_ntop(AF_INET, &a6->sin6_addr.un.u32_addr[3], who, sizeof who);
-				} else {
-					inet_ntop(AF_INET6, &a6->sin6_addr, who, sizeof who);
-				}
+	} else if (from_homepi && httpd_req_get_hdr_value_str(req, "X-Viewer", name, sizeof name) == ESP_OK && name[0]) {
+		for (char *c = name; *c; c++) {
+			if (!((*c >= 'A' && *c <= 'Z') || (*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == ' ')) {
+				*c = '_';
 			}
 		}
+		snprintf(who, sizeof who, "%s (homepi)", name);
+	} else {
+		snprintf(who, sizeof who, "%s", peer);
 	}
 	camera_set_viewer(who);
 	return true;
@@ -322,6 +337,10 @@ static esp_err_t camera_mjpg_get(httpd_req_t *req)
 	return ESP_OK;
 }
 
+/* POST /update state (below) */
+static volatile bool s_updating;
+static int64_t s_update_at;
+
 /* GET /status.json: machine-readable state for homepi (pi_status.py) and other devices */
 static esp_err_t status_json_get(httpd_req_t *req)
 {
@@ -351,6 +370,8 @@ static esp_err_t status_json_get(httpd_req_t *req)
 	cJSON_AddStringToObject(j, "sd", sd);
 	cJSON_AddBoolToObject(j, "camera_live", camera_live());
 	cJSON_AddBoolToObject(j, "camera_blocked", camera_blocked());
+	cJSON_AddNumberToObject(j, "events_last", events_last());
+	cJSON_AddBoolToObject(j, "updating", s_updating);
 	char *s = cJSON_PrintUnformatted(j);
 	cJSON_Delete(j);
 	if (!s) {
@@ -366,8 +387,8 @@ static esp_err_t status_json_get(httpd_req_t *req)
 static bool token_ok(httpd_req_t *req)
 {
 	char token[80] = "";
-	if (strlen(OTA_TOKEN) == 0 || httpd_req_get_hdr_value_str(req, "X-Token", token, sizeof token) != ESP_OK ||
-	    strcmp(token, OTA_TOKEN) != 0) {
+	if (strlen(creds_ota_token()) == 0 || httpd_req_get_hdr_value_str(req, "X-Token", token, sizeof token) != ESP_OK ||
+	    strcmp(token, creds_ota_token()) != 0) {
 		httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "bad token");
 		return false;
 	}
@@ -386,6 +407,69 @@ static void restart_soon(void)
 	if (esp_timer_create(&t, &h) == ESP_OK) {
 		esp_timer_start_once(h, 1000 * 1000);
 	}
+}
+
+/* GET /events.json?after=N: events newer than N (homepi polls it for alerts and the notifications panel) */
+static esp_err_t events_get(httpd_req_t *req)
+{
+	char *json = events_json((uint32_t)query_int(req, "after", 0, NULL, 0));
+	if (!json) {
+		httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no memory");
+		return ESP_FAIL;
+	}
+	httpd_resp_set_type(req, "application/json");
+	httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+	esp_err_t err = httpd_resp_sendstr(req, json);
+	free(json);
+	return err;
+}
+
+/* POST /update: install the latest official build (GitHub release, over HTTPS) and restart. No key:
+ * it can only install that build, never something sent to it. homepi calls it at night when the
+ * release is newer, and Pandora on /tab5 update. A build that does not get online rolls back. */
+
+static void update_task(void *arg)
+{
+	events_add("update_started", "Installing the latest release from GitHub");
+	esp_http_client_config_t http = {
+		.url = FIRMWARE_URL,
+		.crt_bundle_attach = esp_crt_bundle_attach,
+		.timeout_ms = 30000,
+		.buffer_size = 4096,
+		.buffer_size_tx = 4096, /* GitHub redirects to a long signed download address */
+		.keep_alive_enable = true,
+	};
+	esp_https_ota_config_t cfg = {.http_config = &http};
+	esp_err_t err = esp_https_ota(&cfg);
+	if (err == ESP_OK) {
+		ESP_LOGW(TAG, "update installed, restarting");
+		restart_soon(); /* the next start logs "updated" */
+	} else {
+		events_add("update_failed", "Update failed: %s", esp_err_to_name(err));
+		s_updating = false;
+	}
+	vTaskDelete(NULL);
+}
+
+static esp_err_t update_post(httpd_req_t *req)
+{
+	if (s_updating) {
+		httpd_resp_set_status(req, "409 Conflict");
+		return send_text(req, "already updating\n");
+	}
+	if (s_update_at && esp_timer_get_time() - s_update_at < 5LL * 60 * 1000000) {
+		httpd_resp_set_status(req, "429 Too Many Requests");
+		return send_text(req, "an update was tried less than 5 minutes ago\n");
+	}
+	s_updating = true;
+	s_update_at = esp_timer_get_time();
+	if (xTaskCreate(update_task, "update", 8192, NULL, 5, NULL) != pdPASS) {
+		s_updating = false;
+		httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no memory");
+		return ESP_FAIL;
+	}
+	httpd_resp_set_status(req, "202 Accepted");
+	return send_text(req, "updating from " FIRMWARE_URL "\n");
 }
 
 /* POST /sd/format (X-Token): restart and format the card if it cannot be mounted */
@@ -586,11 +670,11 @@ static esp_err_t rotate_post(httpd_req_t *req)
 static esp_err_t ota_post(httpd_req_t *req)
 {
 	char token[80] = "";
-	if (strlen(OTA_TOKEN) == 0) {
+	if (strlen(creds_ota_token()) == 0) {
 		httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "OTA off: set OTA_TOKEN in secrets.h");
 		return ESP_FAIL;
 	}
-	if (httpd_req_get_hdr_value_str(req, "X-Token", token, sizeof token) != ESP_OK || strcmp(token, OTA_TOKEN) != 0) {
+	if (httpd_req_get_hdr_value_str(req, "X-Token", token, sizeof token) != ESP_OK || strcmp(token, creds_ota_token()) != 0) {
 		httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "bad token");
 		return ESP_FAIL;
 	}
@@ -650,7 +734,7 @@ esp_err_t remote_start(void)
 {
 	httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
 	cfg.stack_size = 8192;
-	cfg.max_uri_handlers = 20;
+	cfg.max_uri_handlers = 24;
 	cfg.recv_wait_timeout = 30;
 	cfg.send_wait_timeout = 30;
 	cfg.lru_purge_enable = true;
@@ -670,6 +754,8 @@ esp_err_t remote_start(void)
 		{.uri = "/status.json", .method = HTTP_GET, .handler = status_json_get},
 		{.uri = "/camera.jpg", .method = HTTP_GET, .handler = camera_jpg_get},
 		{.uri = "/camera.mjpg", .method = HTTP_GET, .handler = camera_mjpg_get},
+		{.uri = "/events.json", .method = HTTP_GET, .handler = events_get},
+		{.uri = "/update", .method = HTTP_POST, .handler = update_post},
 		{.uri = "/scroll", .method = HTTP_POST, .handler = scroll_post},
 		{.uri = "/rotate", .method = HTTP_POST, .handler = rotate_post},
 		{.uri = "/ota", .method = HTTP_POST, .handler = ota_post},

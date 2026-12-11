@@ -4,6 +4,7 @@
  */
 #include "wifi.h"
 
+#include "creds.h"
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -26,7 +27,7 @@ static bool s_mdns_started;
 static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
 	if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
-		if (strlen(WIFI_SSID) == 0) {
+		if (strlen(creds_ssid()) == 0) {
 			/* No network set up yet: scan once to show the C6 radio works */
 			s_state = WIFI_STATE_NOT_SET_UP;
 			esp_wifi_scan_start(NULL, false);
@@ -45,7 +46,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 		if (s_state == WIFI_STATE_CONNECTED) {
 			ESP_LOGW(TAG, "disconnected (reason %d), reconnecting", d->reason);
 		} else {
-			ESP_LOGW(TAG, "could not connect to \"%s\" (reason %d), retrying", WIFI_SSID, d->reason);
+			ESP_LOGW(TAG, "could not connect to \"%s\" (reason %d), retrying", creds_ssid(), d->reason);
 		}
 		s_state = WIFI_STATE_CONNECTING;
 		esp_wifi_connect();
@@ -94,9 +95,9 @@ esp_err_t tab5_wifi_start(void)
 	ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_event, NULL));
 
 	wifi_config_t cfg = {0};
-	strlcpy((char *)cfg.sta.ssid, WIFI_SSID, sizeof cfg.sta.ssid);
-	strlcpy((char *)cfg.sta.password, WIFI_PASSWORD, sizeof cfg.sta.password);
-	cfg.sta.threshold.authmode = strlen(WIFI_PASSWORD) ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+	strlcpy((char *)cfg.sta.ssid, creds_ssid(), sizeof cfg.sta.ssid);
+	strlcpy((char *)cfg.sta.password, creds_password(), sizeof cfg.sta.password);
+	cfg.sta.threshold.authmode = strlen(creds_password()) ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
 	cfg.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
 
 	ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
@@ -107,10 +108,10 @@ esp_err_t tab5_wifi_start(void)
 		s_state = WIFI_STATE_FAILED;
 		return err;
 	}
-	if (strlen(WIFI_SSID) == 0) {
+	if (strlen(creds_ssid()) == 0) {
 		ESP_LOGW(TAG, "no Wi-Fi set up: copy main/secrets.example.h to main/secrets.h and fill it in");
 	} else {
-		ESP_LOGI(TAG, "connecting to \"%s\"", WIFI_SSID);
+		ESP_LOGI(TAG, "connecting to \"%s\"", creds_ssid());
 	}
 	return ESP_OK;
 }

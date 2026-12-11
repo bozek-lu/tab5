@@ -1,4 +1,5 @@
 #include "battery.h"
+#include "events.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -126,6 +127,14 @@ static void battery_task(void *arg)
 			portENTER_CRITICAL(&s_lock);
 			s_info = b;
 			portEXIT_CRITICAL(&s_lock);
+			/* Low battery: one event on the way down below 20%, armed again above 30% or on power */
+			static bool warned;
+			if (b.state == BATT_DISCHARGING && b.percent >= 0 && b.percent < 20 && !warned) {
+				warned = true;
+				events_add("battery_low", "Battery low: %d%%, about %d min left", b.percent, b.minutes);
+			} else if (warned && (b.state == BATT_CHARGING || b.state == BATT_FULL || b.percent > 30)) {
+				warned = false;
+			}
 			if (log_every-- <= 0) {
 				log_every = 150; /* every 5 minutes */
 				ESP_LOGI(TAG, "%.2f V (avg %.2f), %.0f mA (avg %.0f), charger status pin %u, %d%%", volts, v_avg,

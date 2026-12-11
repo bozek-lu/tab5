@@ -39,14 +39,19 @@ flowchart LR
         pandora["Pandora Telegram bot"]
     end
     tab5["Tab5 (this firmware)<br/>tab5.local"]
+    gh["GitHub Actions<br/>release firmware-latest"]
     phone["Phone / laptop<br/>at home or on Tailscale"]
 
     status -- "status, weather, budget, diet,<br/>Lotto, receipts, devices" --> tab5
     glances -- "CPU, memory, containers" --> tab5
     songs -- "songs.json" --> tab5
-    pandora -- "writes" --> status
     tab5 -- "status.json: battery, Wi-Fi, camera" --> status
     status -- "tab5.json" --> homepage
+    tab5 -- "events.json: camera watched,<br/>battery low, restarts, updates" --> pandora
+    pandora -- "notifications.json<br/>(Alerts pill)" --> tab5
+    pandora -- "Telegram alerts, /foto, /tab5" --> phone
+    pandora -- "POST /update at 03:30<br/>when newer" --> tab5
+    gh -- "tab5.bin over HTTPS" --> tab5
     homepage -- "Tab5 tile link" --> phone
     phone -- "view-only screen, live camera" --> proxy
     proxy --> tab5
@@ -58,6 +63,21 @@ flowchart LR
   SD card), so the Tab5 can be checked from anywhere on the tailnet.
 - The Pi's `tab5-proxy` publishes the Tab5's own page on the tailnet only
   (`https://homepi.<tailnet>.ts.net:8446`); at home the Homepage tile links straight to `tab5.local`.
+- **Events and alerts.** The Tab5 numbers everything worth knowing (camera watched and by whom, camera
+  locked/unlocked, battery below 20%, crash restarts, updates) and keeps them on its SD card
+  (`/sdcard/tab5/events.jsonl`, also the last 64 in memory): `GET /events.json?after=N`. Pandora, the
+  Pi's Telegram bot, reads them every minute, so nothing is lost while either one was away. It sends
+  the important ones to Telegram and lists the last 24 hours in `notifications.json` (with ongoing Pi
+  trouble such as stopped containers), which the Tab5 shows as an **Alerts** pill (only when there is
+  something) and panel. Pandora also says when the Tab5 has been offline for 10 minutes.
+- **Photos.** Pandora's `/foto` takes a photo with the Tab5's camera (refused while it is locked on the
+  device), with a button to keep it in the cat album. Its own photos do not raise an alert; the Tab5
+  believes the name "Pandora" only from homepi's address, so nobody else can borrow it.
+- **Updates.** GitHub Actions builds every push to `main` and publishes it as the release
+  `firmware-latest`. At 03:30 Pandora compares it with what runs (`/status.json` `version`, the short
+  commit) and, if it is newer, asks the Tab5 to install it (`POST /update`): the Tab5 downloads it
+  itself over HTTPS from that one fixed address, so the request cannot point it anywhere else.
+  `/tab5` in Telegram shows the state and offers the update; `/tab5 update` installs it now.
 
 ## Data sources (all on the LAN)
 
@@ -78,7 +98,12 @@ brightness are in `firmware/main/config.h`.
 ## Wi-Fi
 
 Copy `firmware/main/secrets.example.h` to `firmware/main/secrets.h` (git-ignored) and fill in
-`WIFI_SSID` and `WIFI_PASSWORD`. Without it the dashboard still runs and shows "Wi-Fi not set up".
+`WIFI_SSID` and `WIFI_PASSWORD` (and `OTA_TOKEN`, below). Without it the dashboard still runs and shows
+"Wi-Fi not set up".
+
+A build with `secrets.h` also stores these in NVS; a build without it (GitHub's, installed with
+`POST /update`) reads them from there. So the first time, install a local build (USB or `ota.py`); after
+that GitHub's builds keep the Tab5 online.
 
 The P4 has no radio of its own: `esp_wifi_remote` + `esp_hosted` forward the normal `esp_wifi` API to
 the C6 over SDIO. The C6 ships with esp_hosted slave firmware 1.4.1, so the host side is pinned to
@@ -111,12 +136,14 @@ changes. It runs a small web server on port 80 (LAN only):
 | `POST /rotate?deg=` | `0`, `90`, `180`, `270` or `auto` |
 | `GET /sd/...` | files on the microSD card (FAT32; exFAT is not supported); a folder lists `name<TAB>size` |
 | `GET /camera.jpg` | one 1600×1200 photo from the front camera (`?q=` quality, default 92; 403 while locked) |
-| `GET /camera.mjpg` | live camera, MJPEG at about 7–10 fps (`?q=` quality); one viewer at a time |
+| `GET /camera.mjpg` | live camera, MJPEG at about 5–6 fps (`?q=` quality); one viewer at a time |
+| `GET /events.json?after=N` | events newer than N (`{"last", "events": [{"seq", "time", "uptime", "type", "text"}]}`) |
+| `POST /update` | install the latest GitHub release (`firmware-latest`) and restart; no key, it can only fetch that build; once per 5 minutes |
 | `POST /ota` | new firmware in the body, header `X-Token: <OTA_TOKEN>` |
 
 ### Live camera
 
-The front camera (SC202CS, 1280×720) runs only while someone watches, from home (`tab5.local`) or
+The front camera (SC202CS, 1600×1200) runs only while someone watches, from home (`tab5.local`) or
 through Tailscale (homepi's Tab5 tile, `https://homepi.<tailnet>.ts.net:8446`; from home that tile
 links straight to `tab5.local`). No key: only the LAN and the tailnet reach it.
 
@@ -143,6 +170,7 @@ python scripts/ota.py
 
 `OTA_TOKEN` lives in `secrets.h` (without it `/ota` is off). The flash has two app slots: a new
 build that does not get online within 2 minutes restarts, and the bootloader goes back to the old one.
+The version is the short commit (`-dirty` with uncommitted changes), the same in local and GitHub builds.
 
 ## Build and flash over USB
 

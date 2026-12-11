@@ -4,14 +4,46 @@ on:
     paths: ["firmware/**", ".github/workflows/firmware.yml"]
   pull_request:
     paths: ["firmware/**", ".github/workflows/firmware.yml"]
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # publish the release below
     steps:
       - uses: actions/checkout@v4
+
+      - name: Version for the firmware
+        run: git rev-parse --short=7 HEAD > firmware/version.txt
+
+      # Built without secrets.h: the Tab5 keeps its Wi-Fi and update key in NVS from an earlier
+      # local build, so this build stays online after homepi installs it (POST /update)
       - name: Build for ESP32-P4 (Tab5)
         uses: espressif/esp-idf-ci-action@v1
         with:
           esp_idf_version: v5.5.5
           target: esp32p4
           path: firmware
+
+      - name: Version file
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          cp firmware/version.txt version.txt
+          cp firmware/build/tab5.bin tab5.bin
+          sha256sum tab5.bin > tab5.bin.sha256
+          cat version.txt
+
+      # One rolling release that always holds the build of the latest push to main
+      - name: Publish as the firmware-latest release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git tag -f firmware-latest
+          git push -f origin firmware-latest
+          if ! gh release view firmware-latest >/dev/null 2>&1; then
+            gh release create firmware-latest --title "Latest firmware" --latest \
+              --notes "Built by GitHub Actions from every push to main. homepi installs it on the Tab5 (POST /update)."
+          fi
+          gh release upload firmware-latest tab5.bin tab5.bin.sha256 version.txt --clobber
+          gh release edit firmware-latest --notes "Firmware $(cat version.txt), built $(date -u +%Y-%m-%dT%H:%MZ) from $(git log -1 --format=%s | head -c 100)"

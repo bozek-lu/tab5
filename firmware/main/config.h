@@ -30,6 +30,10 @@
  * frames are turned by the difference (counter-clockwise, like LVGL turns the dashboard) */
 #define CAMERA_UPRIGHT_ROT 270
 
+/* Official builds: GitHub Actions publishes every push to main as this release asset; POST /update
+ * installs it (homepi does at night when it is newer) */
+#define FIRMWARE_URL "https://github.com/bozek-lu/tab5/releases/download/firmware-latest/tab5.bin"
+
 #define TAB5_HOSTNAME "tab5"
 
 #define LOCAL_TZ          "CET-1CEST,M3.5.0,M10.5.0/3"

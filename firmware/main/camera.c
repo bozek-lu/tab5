@@ -15,6 +15,8 @@
 #include "jpegenc.h"
 #include "linux/videodev2.h"
 #include "nvs.h"
+#include "events.h"
+#include "esp_timer.h"
 #include "config.h"
 #include "driver/ppa.h"
 #include "esp_heap_caps.h"
@@ -110,6 +112,7 @@ static esp_err_t open_stream(void)
 
 static volatile int s_blocked = -1; /* -1: not read from NVS yet */
 static char s_viewer[64];
+static int64_t s_on_since;
 
 bool camera_blocked(void)
 {
@@ -134,7 +137,8 @@ void camera_set_blocked(bool blocked)
 		nvs_commit(h);
 		nvs_close(h);
 	}
-	ESP_LOGW(TAG, "camera %s on the device", blocked ? "blocked" : "allowed");
+	ESP_LOGW(TAG, "camera %s on the device", blocked ? "locked" : "unlocked");
+	events_add(blocked ? "camera_locked" : "camera_unlocked", "Camera %s on the Tab5", blocked ? "locked" : "unlocked");
 }
 
 /* Own small lock: the frame lock can be held for a whole frame, and the UI reads this every tick */
@@ -168,15 +172,23 @@ esp_err_t camera_acquire(void)
 	if (s_fd < 0) {
 		err = open_stream();
 	}
+	bool first = false;
 	if (err == ESP_OK) {
-		s_users++;
+		first = s_users++ == 0;
 	}
 	unlock();
+	if (first) {
+		char who[64];
+		camera_viewer(who, sizeof who);
+		s_on_since = esp_timer_get_time();
+		events_add("camera_on", "Camera on: %s", who[0] ? who : "someone");
+	}
 	return err;
 }
 
 void camera_release(void)
 {
+	bool last = false;
 	lock();
 	if (s_users > 0 && --s_users == 0 && s_fd >= 0) {
 		int type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
@@ -184,8 +196,15 @@ void camera_release(void)
 		close(s_fd);
 		s_fd = -1;
 		ESP_LOGI(TAG, "stopped");
+		last = true;
 	}
 	unlock();
+	if (last) {
+		char who[64];
+		camera_viewer(who, sizeof who);
+		events_add("camera_off", "Camera off after %lld s (%s)", (esp_timer_get_time() - s_on_since) / 1000000,
+		           who[0] ? who : "someone");
+	}
 }
 
 bool camera_live(void)

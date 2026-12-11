@@ -13,7 +13,7 @@ static const char *TAG = "homepi";
 
 const char *const HOMEPI_SRC_NAME[SRC_COUNT] = {
 	"status.json", "Glances quicklook", "Glances containers", "finance.json", "lotto.json",
-	"receipts.json", "devices.json", "songs.json", "diet.json", "Open-Meteo forecast",
+	"receipts.json", "devices.json", "songs.json", "diet.json", "Open-Meteo forecast", "notifications.json",
 };
 
 static const char *const URLS[SRC_COUNT] = {
@@ -27,6 +27,7 @@ static const char *const URLS[SRC_COUNT] = {
 	HOMEPI_SONGS,
 	HOMEPI_STATUS_URL "diet.json",
 	FORECAST_URL,
+	HOMEPI_STATUS_URL "notifications.json",
 };
 
 /* GET a URL into a malloc'd, NUL-terminated buffer. NULL on any error or non-200 status. */

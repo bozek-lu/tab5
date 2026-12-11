@@ -17,6 +17,10 @@
 #include "nvs_flash.h"
 #include "orient.h"
 #include "battery.h"
+#include "events.h"
+#include "esp_app_desc.h"
+#include "nvs.h"
+#include <string.h>
 #include "remote.h"
 #include "sdcard.h"
 #include "ui.h"
@@ -65,6 +69,7 @@ static void homepi_task(void *arg)
 		if (!server) {
 			server = remote_start() == ESP_OK;
 			sdcard_start(); /* after Wi-Fi: both use the SD host (C6 on slot 1, card on slot 0) */
+			events_sd_ready();
 		}
 		check_new_build(server);
 
@@ -81,6 +86,36 @@ static void homepi_task(void *arg)
 	}
 }
 
+/* "started" event, or "updated" when the version changed since the last start */
+static void log_boot_event(void)
+{
+	static const char *const REASONS[] = {
+		[ESP_RST_POWERON] = "power on", [ESP_RST_SW] = "restart", [ESP_RST_PANIC] = "crash",
+		[ESP_RST_INT_WDT] = "watchdog", [ESP_RST_TASK_WDT] = "watchdog", [ESP_RST_WDT] = "watchdog",
+		[ESP_RST_BROWNOUT] = "power dip", [ESP_RST_DEEPSLEEP] = "wake-up",
+	};
+	esp_reset_reason_t r = esp_reset_reason();
+	const char *why = (size_t)r < sizeof REASONS / sizeof REASONS[0] && REASONS[r] ? REASONS[r] : "unknown reason";
+	const char *ver = esp_app_get_description()->version;
+	char old[32] = "";
+	nvs_handle_t h;
+	if (nvs_open("events", NVS_READWRITE, &h) == ESP_OK) {
+		size_t len = sizeof old;
+		nvs_get_str(h, "ver", old, &len);
+		nvs_set_str(h, "ver", ver);
+		nvs_commit(h);
+		nvs_close(h);
+	}
+	if (old[0] && strcmp(old, ver) != 0) {
+		events_add("updated", "Firmware %s (was %s)", ver, old);
+	} else {
+		events_add(r == ESP_RST_PANIC || r == ESP_RST_INT_WDT || r == ESP_RST_TASK_WDT || r == ESP_RST_WDT
+		               ? "crash"
+		               : "started",
+		           "Started (%s), firmware %s", why, ver);
+	}
+}
+
 void app_main(void)
 {
 	remote_log_init();
@@ -90,6 +125,7 @@ void app_main(void)
 		ESP_ERROR_CHECK(nvs_flash_erase());
 		ESP_ERROR_CHECK(nvs_flash_init());
 	}
+	log_boot_event();
 
 	bsp_display_cfg_t cfg = {
 		.lvgl_port_cfg = ESP_LVGL_PORT_INIT_CONFIG(),

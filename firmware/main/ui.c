@@ -60,6 +60,7 @@ typedef enum {
 	DET_DEVICES,
 	DET_DIET,
 	DET_CAMERA,
+	DET_ALERTS,
 } detail_t;
 
 static lv_display_t *s_disp;
@@ -83,7 +84,7 @@ static struct {
 	lv_obj_t *meals_title, *meals_kcal, *meal_dot[3], *meal_line[3], *meal_state[3], *meal_name[3];
 	lv_obj_t *budget_title, *fin_updated, *month_out, *top_month, *last_month, *balance;
 	lv_obj_t *song_count, *song_title[3], *song_meta[3];
-	lv_obj_t *claude, *pandora, *lotto, *receipts, *devices;
+	lv_obj_t *claude, *pandora, *lotto, *receipts, *devices, *alerts, *alerts_dot;
 	lv_obj_t *diet_card;
 	int diet_x, diet_y, diet_w;
 	bool landscape;
@@ -517,6 +518,9 @@ static lv_obj_t *build_pills(lv_obj_t *p, int x, int y, int w)
 	lv_obj_set_width(r, w);
 	lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW_WRAP);
 	lv_obj_set_style_pad_row(r, 12, 0);
+	/* first, and only while Pandora has flagged something in the last day */
+	ui.alerts = pill(r, 46, &ui.alerts_dot, DET_ALERTS);
+	lv_obj_add_flag(lv_obj_get_parent(ui.alerts), LV_OBJ_FLAG_HIDDEN);
 	ui.pandora = pill(r, 46, NULL, DET_PANDORA);
 	ui.lotto = pill(r, 46, NULL, DET_LOTTO);
 	ui.receipts = pill(r, 46, NULL, DET_RECEIPTS);
@@ -1117,6 +1121,26 @@ static void cam_button(lv_obj_t *parent, const char *text, bool primary, int cho
 	lv_label_set_text(l, text);
 }
 
+/* Alerts from Pandora (homepi): newest first, coloured by level */
+static void detail_alerts(void)
+{
+	const cJSON *al = doc(SRC_ALERTS);
+	const cJSON *items = al ? cJSON_GetObjectItem(al, "items") : NULL;
+	if (!items || cJSON_GetArraySize(items) == 0) {
+		d_text("Nothing in the last 24 hours.", C_MUTED);
+		return;
+	}
+	const cJSON *it;
+	cJSON_ArrayForEach(it, items)
+	{
+		const char *lv = jstr(it, "level");
+		char line[200];
+		snprintf(line, sizeof line, "%s  %s", jstr(it, "when"), jstr(it, "text"));
+		d_text(line, strcmp(lv, "bad") == 0 ? C_BAD : strcmp(lv, "warn") == 0 ? C_WARN : C_TEXT);
+	}
+	d_text("Pandora also sends these on Telegram. Kept for 24 hours.", C_MUTED);
+}
+
 /* Lock / unlock the camera. Only a finger on the Tab5 changes it (remote /tap presses are ignored). */
 static void detail_camera(void)
 {
@@ -1233,7 +1257,7 @@ static const char *const DETAIL_TITLE[] = {
 	[DET_DEVICE] = "This Tab5",     [DET_SOURCES] = "Data from homepi", [DET_WEATHER] = "Weather",
 	[DET_PI] = "Raspberry Pi",      [DET_CLAUDE] = "Claude",            [DET_BUDGET] = "Budget",
 	[DET_PIANO] = "Piano songs",    [DET_PANDORA] = "Pandora",          [DET_LOTTO] = "Lotto",
-	[DET_RECEIPTS] = "Receipts",    [DET_DEVICES] = "Devices on the LAN", [DET_DIET] = "Diet", [DET_CAMERA] = "Camera",
+	[DET_RECEIPTS] = "Receipts",    [DET_DEVICES] = "Devices on the LAN", [DET_DIET] = "Diet", [DET_CAMERA] = "Camera", [DET_ALERTS] = "Alerts",
 };
 
 static void open_detail(detail_t d)
@@ -1300,6 +1324,7 @@ static void open_detail(detail_t d)
 		break;
 	case DET_DEVICES: detail_devices(); break;
 	case DET_CAMERA: detail_camera(); break;
+	case DET_ALERTS: detail_alerts(); break;
 	case DET_DIET: detail_diet(); break;
 	default: break;
 	}
@@ -1468,6 +1493,25 @@ static void refresh_tiles(void)
 		char line[224];
 		snprintf(line, sizeof line, "Lotto · %s", buf);
 		set(ui.lotto, line);
+	}
+	/* Alerts: notifications.json {"items":[{"when","level","text"}...]}, newest first, last 24 h */
+	const cJSON *al = doc(SRC_ALERTS);
+	int n_alerts = al ? cJSON_GetArraySize(cJSON_GetObjectItem(al, "items")) : 0;
+	if (n_alerts > 0) {
+		int worst = 0; /* 0 info, 1 warn, 2 bad */
+		const cJSON *it;
+		cJSON_ArrayForEach(it, cJSON_GetObjectItem(al, "items"))
+		{
+			const char *lv = jstr(it, "level");
+			worst = strcmp(lv, "bad") == 0 ? 2 : (strcmp(lv, "warn") == 0 && worst < 1 ? 1 : worst);
+		}
+		const cJSON *first = cJSON_GetArrayItem(cJSON_GetObjectItem(al, "items"), 0);
+		snprintf(buf, sizeof buf, "%d alert%s · %s", n_alerts, n_alerts == 1 ? "" : "s", jstr(first, "text"));
+		set(ui.alerts, buf);
+		set_dot(ui.alerts_dot, worst == 2 ? C_BAD : worst == 1 ? C_WARN : C_ACCENT);
+		lv_obj_remove_flag(lv_obj_get_parent(ui.alerts), LV_OBJ_FLAG_HIDDEN);
+	} else if (ui.alerts) {
+		lv_obj_add_flag(lv_obj_get_parent(ui.alerts), LV_OBJ_FLAG_HIDDEN);
 	}
 	const cJSON *r = doc(SRC_RECEIPTS);
 	if (r) {
