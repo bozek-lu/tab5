@@ -16,6 +16,7 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
+#include "battery.h"
 #include "fonts.h"
 #include "orient.h"
 #include "wifi.h"
@@ -71,7 +72,7 @@ static int s_brightness = -1;
 
 /* Widgets of the current layout (rebuilt when the screen turns) */
 static struct {
-	lv_obj_t *containers_dot, *containers, *updated, *wifi_dot, *wifi, *pi_dot, *pi;
+	lv_obj_t *containers_dot, *containers, *updated, *wifi_dot, *wifi, *pi_dot, *pi, *batt_dot, *batt;
 	lv_obj_t *clock, *date;
 	lv_obj_t *weather_icon, *weather_temp, *weather_sub, *rain, *rain_hours, *wind, *sun, *hours;
 	lv_obj_t *uptime, *cpu_bar, *cpu, *mem_bar, *mem, *temp_bar, *temp, *disk, *power;
@@ -377,14 +378,15 @@ static void build_header(int W)
 	ui.updated = text(left, font_15, C_MUTED, 0, 0, "");
 	lv_obj_t *right = row(hdr, 10);
 	lv_obj_align(right, LV_ALIGN_RIGHT_MID, -MARGIN, 0);
+	ui.batt = pill(right, 40, &ui.batt_dot, DET_DEVICE);
 	ui.wifi = pill(right, 40, &ui.wifi_dot, DET_DEVICE);
 	ui.pi = pill(right, 40, &ui.pi_dot, DET_SOURCES);
 	/* Taps near the screen edge register 5-10 px lower than aimed: let the header pills take taps
 	 * across the full header height (the rows must be that tall too, or LVGL never looks inside). */
 	lv_obj_set_height(left, HEADER_H);
 	lv_obj_set_height(right, HEADER_H);
-	lv_obj_t *hp[] = {ui.containers, ui.wifi, ui.pi};
-	for (size_t i = 0; i < 3; i++) {
+	lv_obj_t *hp[] = {ui.containers, ui.batt, ui.wifi, ui.pi};
+	for (size_t i = 0; i < 4; i++) {
 		lv_obj_set_ext_click_area(lv_obj_get_parent(hp[i]), 12);
 	}
 }
@@ -960,6 +962,13 @@ static void detail_device(void)
 		snprintf(buf, sizeof buf, "%d dBm, channel %d", ap.rssi, ap.primary);
 		d_kv("Signal", buf);
 	}
+	batt_info_t bi = battery_info();
+	battery_text(&bi, buf, sizeof buf);
+	d_kv("Battery", buf);
+	if (bi.state != BATT_UNKNOWN && bi.state != BATT_NONE) {
+		snprintf(buf, sizeof buf, "%.2f V, %+.0f mA (+ = charging), NP-F550 2000 mAh", bi.volts, bi.ma);
+		d_kv("Battery details", buf);
+	}
 	const esp_app_desc_t *app = esp_app_get_description();
 	snprintf(buf, sizeof buf, "%s, built %s %s", app->version, app->date, app->time);
 	d_kv("Firmware", buf);
@@ -1332,6 +1341,14 @@ static void tick(lv_timer_t *t)
 			s_brightness = want_b;
 		}
 	}
+
+	batt_info_t bi = battery_info();
+	char bt[64];
+	battery_text(&bi, bt, sizeof bt);
+	lv_label_set_text(ui.batt, bt);
+	set_dot(ui.batt_dot, bi.state == BATT_CHARGING || bi.state == BATT_FULL ? C_OK
+	                     : bi.state == BATT_DISCHARGING ? (bi.percent < 20 ? C_BAD : bi.percent < 40 ? C_WARN : C_OK)
+	                                                    : C_MUTED);
 
 	switch (tab5_wifi_state()) {
 	case WIFI_STATE_CONNECTED: set_dot(ui.wifi_dot, C_OK); lv_label_set_text(ui.wifi, "Wi-Fi"); break;

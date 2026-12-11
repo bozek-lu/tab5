@@ -32,7 +32,7 @@
     <pre id="info">loading…</pre>
     <div class="row"><span class="label">Screen</span>
       <button data-act="shot">Refresh</button>
-      <label><input type="checkbox" id="auto"> every 5 s</label>
+      <label><input type="checkbox" id="auto" checked> live</label>
     </div>
     <div class="row"><span class="label">Scroll</span>
       <button data-scroll="0">Top</button>
@@ -47,9 +47,10 @@
       <button data-rot="180">180°</button>
     </div>
     <div class="row"><span class="label">Files</span>
-      <a class="btn" href="/log" target="_blank">Log</a>
-      <a class="btn" href="/sd/" target="_blank">SD card</a>
-      <a class="btn" href="/screenshot?full=1" download="tab5.bmp">Full screenshot</a>
+      <a class="btn" href="log" target="_blank">Log</a>
+      <a class="btn" href="sd/" target="_blank">SD card</a>
+      <a class="btn" href="screenshot.jpg?q=95" download="tab5.jpg">Screenshot</a>
+      <a class="btn" href="status.json" target="_blank">JSON</a>
     </div>
     <div id="status"></div>
   </div>
@@ -61,7 +62,7 @@ let busy = false;
 
 async function info() {
   try {
-    const r = await fetch('/', {headers: {Accept: 'text/plain'}});
+    const r = await fetch('./', {headers: {Accept: 'text/plain'}});
     document.getElementById('info').textContent = await r.text();
   } catch (e) {
     document.getElementById('info').textContent = 'Tab5 not reachable';
@@ -72,9 +73,9 @@ function refresh() {
   if (busy) return;
   busy = true;
   const img = new Image();
-  img.onload = () => { shot.src = img.src; busy = false; };
+  img.onload = () => { shot.src = img.src; busy = false; status.textContent = ''; };
   img.onerror = () => { busy = false; status.textContent = 'screenshot failed'; };
-  img.src = '/screenshot?t=' + Date.now();
+  img.src = 'screenshot.jpg?t=' + Date.now();
 }
 
 async function post(url, what) {
@@ -90,16 +91,17 @@ async function post(url, what) {
 
 shot.addEventListener('click', (e) => {
   if (!shot.naturalWidth) return;
-  const k = shot.naturalWidth / shot.clientWidth * 2; /* screenshot is half size */
+  const k = shot.naturalWidth / shot.clientWidth;
   const x = Math.round(e.offsetX * k), y = Math.round(e.offsetY * k);
-  post(`/tap?x=${x}&y=${y}`, `tap ${x},${y}`);
+  post(`tap?x=${x}&y=${y}`, `tap ${x},${y}`);
 });
 document.querySelectorAll('[data-scroll]').forEach(b =>
-  b.addEventListener('click', () => post('/scroll?y=' + b.dataset.scroll, 'scroll')));
+  b.addEventListener('click', () => post('scroll?y=' + b.dataset.scroll, 'scroll')));
 document.querySelectorAll('[data-rot]').forEach(b =>
-  b.addEventListener('click', () => post('/rotate?deg=' + b.dataset.rot, 'rotate ' + b.dataset.rot)));
+  b.addEventListener('click', () => post('rotate?deg=' + b.dataset.rot, 'rotate ' + b.dataset.rot)));
 document.querySelector('[data-act=shot]').addEventListener('click', refresh);
-setInterval(() => { if (document.getElementById('auto').checked) refresh(); }, 5000);
+/* live view: a new picture about once a second while the page is visible */
+setInterval(() => { if (document.getElementById('auto').checked && !document.hidden) refresh(); }, 1000);
 setInterval(info, 10000);
 info();
 refresh();

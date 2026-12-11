@@ -35,6 +35,16 @@ The P4 has no radio of its own: `esp_wifi_remote` + `esp_hosted` forward the nor
 the C6 over SDIO. The C6 ships with esp_hosted slave firmware 1.4.1, so the host side is pinned to
 esp_hosted 1.4.x; moving to esp_hosted 2.x needs the C6 firmware updated first.
 
+## Battery
+
+The NP-F550 pack (2S Li-ion, 2000 mAh) is read from the INA226 at I2C 0x41 (5 mOhm shunt). The header pill
+shows the charge and the estimated time left (or to full); the estimate uses about a minute of average
+current, so it settles after a minute. The firmware turns charging on (expander 0x44, P7), which the BSP
+does not. Never create the esp_io_expander driver for 0x44: it resets the chip and cuts the Wi-Fi chip's power.
+
+Away from home, homepi passes this page through to the tailnet (`https://homepi.<tailnet>.ts.net:8446`)
+and shows a Tab5 tile on its dashboard.
+
 ## Updating over Wi-Fi and remote access
 
 The Tab5 answers as **`tab5.local`** (mDNS; also its DHCP host name), so the address survives IP
@@ -42,9 +52,12 @@ changes. It runs a small web server on port 80 (LAN only):
 
 | | |
 |---|---|
-| `GET /` | version, partition, uptime, memory, Wi-Fi signal, rotation |
+| `GET /` | in a browser: control page with a live view (click it to tap the screen); otherwise text: version, uptime, memory, Wi-Fi, rotation, battery, SD |
+| `GET /status.json` | the same as JSON (homepi reads it for its Tab5 tile) |
+| `GET /screenshot.jpg` | the screen as JPEG from the P4's hardware encoder (`?q=` quality) |
 | `GET /log` | recent log lines |
 | `GET /screenshot` | the screen as BMP (half size; `?full=1` for full) |
+| `POST /sd/format` | format an unreadable SD card as FAT32 on the next boot (`X-Token`) |
 | `POST /tap?x=&y=` | simulated tap in screen coordinates |
 | `POST /scroll?y=` | scroll the dashboard |
 | `POST /rotate?deg=` | `0`, `90`, `180`, `270` or `auto` |

@@ -16,6 +16,7 @@
 #include "homepi.h"
 #include "nvs_flash.h"
 #include "orient.h"
+#include "battery.h"
 #include "remote.h"
 #include "sdcard.h"
 #include "ui.h"
@@ -105,6 +106,7 @@ void app_main(void)
 	}
 
 	orient_start();
+	battery_start();
 
 	bsp_display_lock(0);
 	fonts_init();

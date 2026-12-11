@@ -34,6 +34,8 @@ before pushing.
 - `ui.c`: tiles, layouts for landscape/portrait, details panels, rotation, simulated taps; after `docs/home.png`
 - `remote.c`: web server (info, log, screenshot, tap, scroll, rotate, OTA); `orient.c`: BMI270 orientation
 - `sdcard.c`: microSD mount after Wi-Fi (shares the SD host with the C6: card slot 0, C6 slot 1)
+- `battery.c`: INA226 battery reading, charging on (raw I2C to expander 0x44; never the driver, it resets the chip and powers off the C6)
+- `web/index.html`: the page served at `/` to browsers (relative links: homepi proxies it under the tailnet)
 - `fonts.c`: Tiny TTF fonts
 - `config.h`: non-secret settings; `secrets.h` (ignored) holds Wi-Fi
 

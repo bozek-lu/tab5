@@ -17,7 +17,11 @@
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "lvgl.h"
+#include "battery.h"
+#include "cJSON.h"
+#include "driver/jpeg_encode.h"
 #include "sdcard.h"
+#include <math.h>
 #include "ui.h"
 
 #include <dirent.h>
@@ -117,9 +121,109 @@ static esp_err_t info_get(httpd_req_t *req)
 	         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), rssi, ui_rotation_deg(),
 	         ui_rotation_forced() ? " (forced)" : " (auto)", strlen(OTA_TOKEN) ? "enabled" : "off (no OTA_TOKEN)");
 	size_t n = strlen(out);
+	batt_info_t b = battery_info();
+	char bt[64];
+	battery_text(&b, bt, sizeof bt);
+	n += snprintf(out + n, 1024 - n, "battery %s (%.2f V, %+.0f mA)\n", bt, b.volts, b.ma);
 	sdcard_status(out + n, 1024 - n);
 	esp_err_t err = send_text(req, out);
 	free(out);
+	return err;
+}
+
+/* GET /screenshot.jpg: full-size JPEG from the P4's hardware encoder (~50-100 KB instead of 2.7 MB) */
+static jpeg_encoder_handle_t s_jpeg;
+
+static esp_err_t screenshot_jpg_get(httpd_req_t *req)
+{
+	if (!s_jpeg) {
+		const jpeg_encode_engine_cfg_t ecfg = {.timeout_ms = 500};
+		if (jpeg_new_encoder_engine(&ecfg, &s_jpeg) != ESP_OK) {
+			httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no JPEG encoder");
+			return ESP_FAIL;
+		}
+	}
+	bsp_display_lock(0);
+	lv_draw_buf_t *snap = lv_snapshot_take(lv_screen_active(), LV_COLOR_FORMAT_RGB888);
+	bsp_display_unlock();
+	if (!snap) {
+		httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "snapshot failed (memory?)");
+		return ESP_FAIL;
+	}
+	uint32_t w = snap->header.w, h = snap->header.h, stride = snap->header.stride;
+	size_t in_size = 0, out_cap = 0;
+	const jpeg_encode_memory_alloc_cfg_t in_cfg = {.buffer_direction = JPEG_ENC_ALLOC_INPUT_BUFFER};
+	const jpeg_encode_memory_alloc_cfg_t out_cfg = {.buffer_direction = JPEG_ENC_ALLOC_OUTPUT_BUFFER};
+	uint8_t *in = jpeg_alloc_encoder_mem(w * h * 3, &in_cfg, &in_size);
+	uint8_t *out = jpeg_alloc_encoder_mem(512 * 1024, &out_cfg, &out_cap);
+	esp_err_t err = (in && out) ? ESP_OK : ESP_ERR_NO_MEM;
+	if (err == ESP_OK) {
+		for (uint32_t y = 0; y < h; y++) {
+			memcpy(in + y * w * 3, snap->data + y * stride, w * 3);
+		}
+	}
+	bsp_display_lock(0);
+	lv_draw_buf_destroy(snap);
+	bsp_display_unlock();
+	uint32_t out_size = 0;
+	if (err == ESP_OK) {
+		const jpeg_encode_cfg_t cfg = {
+			.width = w,
+			.height = h,
+			.src_type = JPEG_ENCODE_IN_FORMAT_RGB888,
+			.sub_sample = JPEG_DOWN_SAMPLING_YUV420,
+			.image_quality = query_int(req, "q", 80, NULL, 0),
+		};
+		err = jpeg_encoder_process(s_jpeg, &cfg, in, w * h * 3, out, out_cap, &out_size);
+	}
+	free(in);
+	if (err != ESP_OK) {
+		free(out);
+		httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, esp_err_to_name(err));
+		return ESP_FAIL;
+	}
+	httpd_resp_set_type(req, "image/jpeg");
+	httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+	err = httpd_resp_send(req, (const char *)out, out_size);
+	free(out);
+	return err;
+}
+
+/* GET /status.json: machine-readable state for homepi (pi_status.py) and other devices */
+static esp_err_t status_json_get(httpd_req_t *req)
+{
+	const esp_app_desc_t *app = esp_app_get_description();
+	wifi_ap_record_t ap = {0};
+	int rssi = esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : 0;
+	batt_info_t b = battery_info();
+	static const char *bstate[] = {"unknown", "none", "discharging", "charging", "full"};
+	char btext[64], sd[160];
+	battery_text(&b, btext, sizeof btext);
+	sdcard_status(sd, sizeof sd);
+	sd[strcspn(sd, "\n")] = '\0';
+
+	cJSON *j = cJSON_CreateObject();
+	cJSON_AddStringToObject(j, "version", app->version);
+	cJSON_AddNumberToObject(j, "uptime_s", (double)(esp_timer_get_time() / 1000000));
+	cJSON_AddNumberToObject(j, "rssi", rssi);
+	cJSON_AddNumberToObject(j, "rotation", ui_rotation_deg());
+	cJSON_AddNumberToObject(j, "heap_internal", heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+	cJSON *bj = cJSON_AddObjectToObject(j, "battery");
+	cJSON_AddStringToObject(bj, "state", bstate[b.state]);
+	cJSON_AddStringToObject(bj, "text", btext);
+	cJSON_AddNumberToObject(bj, "percent", b.percent);
+	cJSON_AddNumberToObject(bj, "minutes", b.minutes);
+	cJSON_AddNumberToObject(bj, "volts", roundf(b.volts * 100) / 100);
+	cJSON_AddNumberToObject(bj, "ma", roundf(b.ma));
+	cJSON_AddStringToObject(j, "sd", sd);
+	char *s = cJSON_PrintUnformatted(j);
+	cJSON_Delete(j);
+	if (!s) {
+		return ESP_FAIL;
+	}
+	httpd_resp_set_type(req, "application/json");
+	esp_err_t err = httpd_resp_sendstr(req, s);
+	cJSON_free(s);
 	return err;
 }
 
@@ -417,7 +521,7 @@ esp_err_t remote_start(void)
 {
 	httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
 	cfg.stack_size = 8192;
-	cfg.max_uri_handlers = 12;
+	cfg.max_uri_handlers = 16;
 	cfg.recv_wait_timeout = 30;
 	cfg.send_wait_timeout = 30;
 	cfg.lru_purge_enable = true;
@@ -433,6 +537,8 @@ esp_err_t remote_start(void)
 		{.uri = "/", .method = HTTP_GET, .handler = info_get},
 		{.uri = "/log", .method = HTTP_GET, .handler = log_get},
 		{.uri = "/screenshot", .method = HTTP_GET, .handler = screenshot_get},
+		{.uri = "/screenshot.jpg", .method = HTTP_GET, .handler = screenshot_jpg_get},
+		{.uri = "/status.json", .method = HTTP_GET, .handler = status_json_get},
 		{.uri = "/tap", .method = HTTP_POST, .handler = tap_post},
 		{.uri = "/scroll", .method = HTTP_POST, .handler = scroll_post},
 		{.uri = "/rotate", .method = HTTP_POST, .handler = rotate_post},
