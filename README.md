@@ -52,17 +52,31 @@ changes. It runs a small web server on port 80 (LAN only):
 
 | | |
 |---|---|
-| `GET /` | in a browser: control page with a live view (click it to tap the screen); otherwise text: version, uptime, memory, Wi-Fi, rotation, battery, SD |
+| `GET /` | in a browser: control page with a live view (click to tap, wheel or drag to scroll) and the live camera; otherwise text: version, uptime, memory, Wi-Fi, rotation, battery, SD |
 | `GET /status.json` | the same as JSON (homepi reads it for its Tab5 tile) |
 | `GET /screenshot.jpg` | the screen as JPEG from the P4's hardware encoder (`?q=` quality) |
 | `GET /log` | recent log lines |
 | `GET /screenshot` | the screen as BMP (half size; `?full=1` for full) |
 | `POST /sd/format` | format an unreadable SD card as FAT32 on the next boot (`X-Token`) |
 | `POST /tap?x=&y=` | simulated tap in screen coordinates |
-| `POST /scroll?y=` | scroll the dashboard |
+| `POST /scroll?y=` | scroll the dashboard to a position; `?dy=` scrolls by that much (the open details panel, else the dashboard) |
 | `POST /rotate?deg=` | `0`, `90`, `180`, `270` or `auto` |
 | `GET /sd/...` | files on the microSD card (FAT32; exFAT is not supported); a folder lists `name<TAB>size` |
+| `GET /camera.jpg` | one photo from the front camera (`X-Token` header or `?key=`) |
+| `GET /camera.mjpg` | live camera, MJPEG at about 7–10 fps (`?key=`, `?q=` quality); one viewer at a time |
 | `POST /ota` | new firmware in the body, header `X-Token: <OTA_TOKEN>` |
+
+### Live camera
+
+The front camera (SC202CS, 1280×720) only runs while someone watches; the Tab5 then shows a red
+**Camera live** pill in its header. Watching needs the Tab5 key (`OTA_TOKEN`): the page asks for it
+once and keeps it in that browser. From outside home, open the page through homepi's Tailscale
+address (`https://homepi.<tailnet>.ts.net:8446`, the Tab5 tile on the homepi dashboard); from
+home the tile links straight to `tab5.local`.
+
+Espressif's colour tuning for this sensor makes the picture green indoors on this chip revision
+(the white-balance gains push its colour matrix past the ISP's limit), so `firmware/camera/sc202cs.json`
+uses a neutral colour matrix; white balance and exposure still run.
 
 After `idf.py build`, send it with:
 

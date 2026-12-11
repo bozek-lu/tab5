@@ -19,7 +19,8 @@
 #include "lvgl.h"
 #include "battery.h"
 #include "cJSON.h"
-#include "driver/jpeg_encode.h"
+#include "camera.h"
+#include "jpegenc.h"
 #include "sdcard.h"
 #include <math.h>
 #include "ui.h"
@@ -132,17 +133,8 @@ static esp_err_t info_get(httpd_req_t *req)
 }
 
 /* GET /screenshot.jpg: full-size JPEG from the P4's hardware encoder (~50-100 KB instead of 2.7 MB) */
-static jpeg_encoder_handle_t s_jpeg;
-
 static esp_err_t screenshot_jpg_get(httpd_req_t *req)
 {
-	if (!s_jpeg) {
-		const jpeg_encode_engine_cfg_t ecfg = {.timeout_ms = 500};
-		if (jpeg_new_encoder_engine(&ecfg, &s_jpeg) != ESP_OK) {
-			httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no JPEG encoder");
-			return ESP_FAIL;
-		}
-	}
 	bsp_display_lock(0);
 	lv_draw_buf_t *snap = lv_snapshot_take(lv_screen_active(), LV_COLOR_FORMAT_RGB888);
 	bsp_display_unlock();
@@ -151,11 +143,9 @@ static esp_err_t screenshot_jpg_get(httpd_req_t *req)
 		return ESP_FAIL;
 	}
 	uint32_t w = snap->header.w, h = snap->header.h, stride = snap->header.stride;
-	size_t in_size = 0, out_cap = 0;
-	const jpeg_encode_memory_alloc_cfg_t in_cfg = {.buffer_direction = JPEG_ENC_ALLOC_INPUT_BUFFER};
-	const jpeg_encode_memory_alloc_cfg_t out_cfg = {.buffer_direction = JPEG_ENC_ALLOC_OUTPUT_BUFFER};
-	uint8_t *in = jpeg_alloc_encoder_mem(w * h * 3, &in_cfg, &in_size);
-	uint8_t *out = jpeg_alloc_encoder_mem(512 * 1024, &out_cfg, &out_cap);
+	size_t out_cap = 0;
+	uint8_t *in = jpegenc_alloc_in(w * h * 3);
+	uint8_t *out = jpegenc_alloc_out(512 * 1024, &out_cap);
 	esp_err_t err = (in && out) ? ESP_OK : ESP_ERR_NO_MEM;
 	if (err == ESP_OK) {
 		for (uint32_t y = 0; y < h; y++) {
@@ -174,7 +164,7 @@ static esp_err_t screenshot_jpg_get(httpd_req_t *req)
 			.sub_sample = JPEG_DOWN_SAMPLING_YUV420,
 			.image_quality = query_int(req, "q", 80, NULL, 0),
 		};
-		err = jpeg_encoder_process(s_jpeg, &cfg, in, w * h * 3, out, out_cap, &out_size);
+		err = jpegenc_encode(&cfg, in, w * h * 3, out, out_cap, &out_size);
 	}
 	free(in);
 	if (err != ESP_OK) {
@@ -187,6 +177,127 @@ static esp_err_t screenshot_jpg_get(httpd_req_t *req)
 	err = httpd_resp_send(req, (const char *)out, out_size);
 	free(out);
 	return err;
+}
+
+/* The camera needs the Tab5's key (OTA_TOKEN): header X-Token or ?key=, so guests on the LAN
+ * cannot open it. A browser <img> cannot send headers, hence the query form. */
+static bool camera_key_ok(httpd_req_t *req)
+{
+	char key[80] = "";
+	if (strlen(OTA_TOKEN) == 0) {
+		httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "camera off: set OTA_TOKEN in secrets.h");
+		return false;
+	}
+	if (httpd_req_get_hdr_value_str(req, "X-Token", key, sizeof key) != ESP_OK) {
+		size_t qlen = httpd_req_get_url_query_len(req);
+		char *q = qlen ? malloc(qlen + 1) : NULL;
+		if (q && httpd_req_get_url_query_str(req, q, qlen + 1) == ESP_OK) {
+			httpd_query_key_value(q, "key", key, sizeof key);
+		}
+		free(q);
+	}
+	if (strcmp(key, OTA_TOKEN) != 0) {
+		httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "camera needs the Tab5 key");
+		return false;
+	}
+	return true;
+}
+
+#define CAM_OUT_SIZE (400 * 1024)
+
+/* GET /camera.jpg?key=: one photo (the first frames are skipped while exposure settles) */
+static esp_err_t camera_jpg_get(httpd_req_t *req)
+{
+	if (!camera_key_ok(req)) {
+		return ESP_FAIL;
+	}
+	size_t cap = 0;
+	uint8_t *out = jpegenc_alloc_out(CAM_OUT_SIZE, &cap);
+	esp_err_t err = out ? camera_acquire() : ESP_ERR_NO_MEM;
+	uint32_t size = 0;
+	if (err == ESP_OK) {
+		for (int i = 0; i < 15 && err == ESP_OK; i++) {
+			err = camera_jpeg(out, cap, &size, query_int(req, "q", 80, NULL, 0));
+		}
+		camera_release();
+	}
+	if (err != ESP_OK) {
+		free(out);
+		httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, esp_err_to_name(err));
+		return ESP_FAIL;
+	}
+	httpd_resp_set_type(req, "image/jpeg");
+	httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+	err = httpd_resp_send(req, (const char *)out, size);
+	free(out);
+	return err;
+}
+
+/* GET /camera.mjpg?key=: live MJPEG (about 10 frames a second), streamed from its own task so the
+ * web server stays free for other requests. One viewer at a time. */
+static volatile bool s_cam_streaming;
+
+static void camera_stream_task(void *arg)
+{
+	httpd_req_t *req = arg;
+	size_t cap = 0;
+	uint8_t *out = jpegenc_alloc_out(CAM_OUT_SIZE, &cap);
+	esp_err_t err = out ? camera_acquire() : ESP_ERR_NO_MEM;
+	if (err == ESP_OK) {
+		ESP_LOGI(TAG, "camera stream started");
+		httpd_resp_set_type(req, "multipart/x-mixed-replace;boundary=tab5frame");
+		httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+		int quality = query_int(req, "q", 70, NULL, 0);
+		char part[96];
+		while (err == ESP_OK) {
+			int64_t t0 = esp_timer_get_time();
+			uint32_t size = 0;
+			err = camera_jpeg(out, cap, &size, quality);
+			if (err == ESP_OK) {
+				int n = snprintf(part, sizeof part,
+				                 "\r\n--tab5frame\r\nContent-Type: image/jpeg\r\nContent-Length: %lu\r\n\r\n",
+				                 (unsigned long)size);
+				err = httpd_resp_send_chunk(req, part, n);
+			}
+			if (err == ESP_OK) {
+				err = httpd_resp_send_chunk(req, (const char *)out, size);
+			}
+			int64_t left = 100000 - (esp_timer_get_time() - t0);
+			if (left > 0) {
+				vTaskDelay(pdMS_TO_TICKS(left / 1000 + 1));
+			}
+		}
+		camera_release();
+		ESP_LOGI(TAG, "camera stream ended (%s)", esp_err_to_name(err));
+	} else {
+		httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, esp_err_to_name(err));
+	}
+	free(out);
+	s_cam_streaming = false;
+	httpd_req_async_handler_complete(req);
+	vTaskDelete(NULL);
+}
+
+static esp_err_t camera_mjpg_get(httpd_req_t *req)
+{
+	if (!camera_key_ok(req)) {
+		return ESP_FAIL;
+	}
+	if (s_cam_streaming) {
+		httpd_resp_set_status(req, "409 Conflict");
+		return send_text(req, "someone is already watching\n");
+	}
+	httpd_req_t *copy = NULL;
+	if (httpd_req_async_handler_begin(req, &copy) != ESP_OK) {
+		return ESP_FAIL;
+	}
+	s_cam_streaming = true;
+	if (xTaskCreate(camera_stream_task, "cam_stream", 6144, copy, 4, NULL) != pdPASS) {
+		s_cam_streaming = false;
+		httpd_req_async_handler_complete(copy);
+		return ESP_FAIL;
+	}
+	return ESP_OK;
 }
 
 /* GET /status.json: machine-readable state for homepi (pi_status.py) and other devices */
@@ -216,6 +327,7 @@ static esp_err_t status_json_get(httpd_req_t *req)
 	cJSON_AddNumberToObject(bj, "volts", roundf(b.volts * 100) / 100);
 	cJSON_AddNumberToObject(bj, "ma", roundf(b.ma));
 	cJSON_AddStringToObject(j, "sd", sd);
+	cJSON_AddBoolToObject(j, "camera_live", camera_live());
 	char *s = cJSON_PrintUnformatted(j);
 	cJSON_Delete(j);
 	if (!s) {
@@ -436,7 +548,12 @@ static esp_err_t tap_post(httpd_req_t *req)
 
 static esp_err_t scroll_post(httpd_req_t *req)
 {
-	ui_scroll_to(query_int(req, "y", 0, NULL, 0));
+	int dy = query_int(req, "dy", 0, NULL, 0);
+	if (dy) {
+		ui_scroll_by(dy);
+	} else {
+		ui_scroll_to(query_int(req, "y", 0, NULL, 0));
+	}
 	return send_text(req, "ok\n");
 }
 
@@ -521,12 +638,12 @@ esp_err_t remote_start(void)
 {
 	httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
 	cfg.stack_size = 8192;
-	cfg.max_uri_handlers = 16;
+	cfg.max_uri_handlers = 20;
 	cfg.recv_wait_timeout = 30;
 	cfg.send_wait_timeout = 30;
 	cfg.lru_purge_enable = true;
 	cfg.uri_match_fn = httpd_uri_match_wildcard;
-	cfg.max_open_sockets = 4; /* leave sockets for fetching homepi data */
+	cfg.max_open_sockets = 6; /* leave sockets for fetching homepi data; one may hold a camera stream */
 	httpd_handle_t server;
 	esp_err_t err = httpd_start(&server, &cfg);
 	if (err != ESP_OK) {
@@ -539,6 +656,8 @@ esp_err_t remote_start(void)
 		{.uri = "/screenshot", .method = HTTP_GET, .handler = screenshot_get},
 		{.uri = "/screenshot.jpg", .method = HTTP_GET, .handler = screenshot_jpg_get},
 		{.uri = "/status.json", .method = HTTP_GET, .handler = status_json_get},
+		{.uri = "/camera.jpg", .method = HTTP_GET, .handler = camera_jpg_get},
+		{.uri = "/camera.mjpg", .method = HTTP_GET, .handler = camera_mjpg_get},
 		{.uri = "/tap", .method = HTTP_POST, .handler = tap_post},
 		{.uri = "/scroll", .method = HTTP_POST, .handler = scroll_post},
 		{.uri = "/rotate", .method = HTTP_POST, .handler = rotate_post},

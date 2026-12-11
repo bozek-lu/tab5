@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "main.c" "wifi.c" "homepi.c" "fonts.c" "ui.c" "remote.c" "orient.c" "sdcard.c" "battery.c"
+    SRCS "main.c" "wifi.c" "homepi.c" "fonts.c" "ui.c" "remote.c" "orient.c" "sdcard.c" "battery.c" "jpegenc.c" "camera.c"
     INCLUDE_DIRS "."
     REQUIRES esp_wifi esp_netif esp_event esp_http_client esp_http_server esp_app_format app_update
              esp_timer nvs_flash json mbedtls fatfs esp_driver_jpeg esp_driver_i2c

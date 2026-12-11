@@ -65,3 +65,12 @@ CONFIG_LVGL_PORT_ENABLE_PPA=y
 CONFIG_LV_DEF_REFR_PERIOD=16
 CONFIG_BSP_LCD_DRAW_BUF_HEIGHT=100
 CONFIG_LV_TINY_TTF_CACHE_GLYPH_CNT=1024
+
+# Camera: SC202CS 1280x720 RAW8 through the ISP (RGB565 out), with auto exposure / white balance
+CONFIG_CAMERA_SC202CS=y
+CONFIG_ESP_VIDEO_ENABLE_ISP_PIPELINE_CONTROLLER=y
+# On P4 rev 1.x the ISP has no white-balance block, so the driver multiplies the white-balance gains into
+# the colour matrix; with Espressif's SC202CS matrices that passes the ISP's +-4 limit indoors, the colour
+# correction fails and the picture turns green. camera/sc202cs.json uses a neutral matrix instead.
+CONFIG_CAMERA_SC202CS_CUSTOMIZED_IPA_JSON_CONFIGURATION_FILE=y
+CONFIG_CAMERA_SC202CS_CUSTOMIZED_IPA_JSON_CONFIGURATION_FILE_PATH="camera/sc202cs.json"

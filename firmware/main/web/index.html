@@ -19,6 +19,8 @@
   button, a.btn { background: #1d212a; color: #e6e8ee; border: 1px solid #2f3542; border-radius: 999px; padding: 6px 14px; font: inherit; cursor: pointer; text-decoration: none; }
   button:hover, a.btn:hover { background: #272c37; }
   #status { color: #8a91a0; font-size: 13px; min-height: 1.4em; }
+  #keyrow:not([hidden]) { display: inline-flex; gap: 8px; }
+  #key { background: #171a21; color: #e6e8ee; border: 1px solid #2f3542; border-radius: 999px; padding: 6px 14px; font: inherit; width: 190px; }
 </style>
 </head>
 <body>
@@ -26,13 +28,22 @@
 <div class="wrap">
   <div class="screen">
     <img id="shot" alt="Tab5 screen">
-    <p class="hint">Click the picture to tap the real screen there.</p>
+    <p class="hint" id="hint">Click to tap the real screen there; scroll with the wheel or by dragging.</p>
   </div>
   <div class="side">
     <pre id="info">loading…</pre>
     <div class="row"><span class="label">Screen</span>
       <button data-act="shot">Refresh</button>
       <label><input type="checkbox" id="auto" checked> live</label>
+    </div>
+    <div class="row"><span class="label">Camera</span>
+      <button id="cam">Live camera</button>
+      <button id="screen">Back to screen</button>
+      <button id="turn">Turn picture</button>
+      <span id="keyrow" hidden>
+        <input id="key" type="password" placeholder="Tab5 key (OTA_TOKEN)" autocomplete="off">
+        <button id="keyok">Watch</button>
+      </span>
     </div>
     <div class="row"><span class="label">Scroll</span>
       <button data-scroll="0">Top</button>
@@ -70,7 +81,7 @@ async function info() {
 }
 
 function refresh() {
-  if (busy) return;
+  if (busy || mode !== 'screen') return;
   busy = true;
   const img = new Image();
   img.onload = () => { shot.src = img.src; busy = false; status.textContent = ''; };
@@ -89,8 +100,86 @@ async function post(url, what) {
   setTimeout(() => { refresh(); info(); }, 700);
 }
 
+/* Camera: needs the Tab5 key (OTA_TOKEN in secrets.h), remembered in this browser.
+ * While anyone watches, the Tab5 shows "Camera live" in its header. */
+let mode = 'screen';
+let turn = +(localStorage.getItem('tab5turn') || 0);
+const hint = document.getElementById('hint');
+
+function showCamera() {
+  const key = localStorage.getItem('tab5key');
+  if (!key) {
+    keyrow.hidden = false;
+    keyInput.focus();
+    return;
+  }
+  keyrow.hidden = true;
+  mode = 'camera';
+  shot.style.transform = `rotate(${turn}deg)`;
+  hint.textContent = 'Live camera. The Tab5 shows "Camera live" while you watch.';
+  shot.onerror = () => {
+    if (mode !== 'camera') return;
+    status.textContent = 'camera not available (wrong key, or someone else is watching)';
+    localStorage.removeItem('tab5key');
+    showScreen();
+  };
+  shot.src = 'camera.mjpg?key=' + encodeURIComponent(key);
+}
+
+function showScreen() {
+  mode = 'screen';
+  shot.onerror = null;
+  shot.src = ''; /* closes the camera stream */
+  shot.style.transform = '';
+  hint.textContent = 'Click to tap the real screen there; scroll with the wheel or by dragging.';
+  refresh();
+}
+
+const keyrow = document.getElementById('keyrow');
+const keyInput = document.getElementById('key');
+function saveKey() {
+  if (!keyInput.value) return;
+  localStorage.setItem('tab5key', keyInput.value);
+  keyInput.value = '';
+  showCamera();
+}
+document.getElementById('keyok').addEventListener('click', saveKey);
+keyInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') saveKey(); });
+document.getElementById('cam').addEventListener('click', showCamera);
+document.getElementById('screen').addEventListener('click', showScreen);
+document.getElementById('turn').addEventListener('click', () => {
+  turn = (turn + 90) % 360;
+  localStorage.setItem('tab5turn', turn);
+  if (mode === 'camera') shot.style.transform = `rotate(${turn}deg)`;
+});
+
+/* Wheel and drag scroll the Tab5 (the open details panel, or the page) */
+let wheel = 0, wheelTimer = null, drag = null, dragged = false;
+function scrollBy(dy) {
+  dy = Math.round(dy);
+  if (!dy) return;
+  fetch('scroll?dy=' + dy, {method: 'POST'}).then(() => setTimeout(refresh, 450));
+}
+shot.addEventListener('wheel', (e) => {
+  if (mode !== 'screen' || !shot.naturalWidth) return;
+  e.preventDefault();
+  wheel += e.deltaY * shot.naturalWidth / shot.clientWidth;
+  if (!wheelTimer) wheelTimer = setTimeout(() => { scrollBy(wheel); wheel = 0; wheelTimer = null; }, 150);
+}, {passive: false});
+shot.addEventListener('pointerdown', (e) => { drag = e.clientY; dragged = false; });
+shot.addEventListener('pointermove', (e) => { if (drag !== null && Math.abs(e.clientY - drag) > 8) dragged = true; });
+shot.addEventListener('pointerup', (e) => {
+  if (drag !== null && dragged && mode === 'screen') {
+    scrollBy((drag - e.clientY) * shot.naturalWidth / shot.clientWidth);
+  }
+  drag = null;
+});
+shot.style.touchAction = 'none';
+shot.draggable = false;
+
 shot.addEventListener('click', (e) => {
-  if (!shot.naturalWidth) return;
+  if (dragged) { dragged = false; return; }
+  if (mode !== 'screen' || !shot.naturalWidth) return;
   const k = shot.naturalWidth / shot.clientWidth;
   const x = Math.round(e.offsetX * k), y = Math.round(e.offsetY * k);
   post(`tap?x=${x}&y=${y}`, `tap ${x},${y}`);

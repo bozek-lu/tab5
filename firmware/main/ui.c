@@ -17,6 +17,7 @@
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "battery.h"
+#include "camera.h"
 #include "fonts.h"
 #include "orient.h"
 #include "wifi.h"
@@ -66,13 +67,15 @@ static int s_rot = 90;            /* applied rotation */
 static volatile int s_forced = -1; /* from /rotate, -1 = follow the IMU */
 static detail_t s_detail = DET_NONE;
 static volatile int s_scroll_req = -1;
+static volatile int s_scroll_by;
 static lv_obj_t *s_content, *s_overlay;
 static bool s_show_balance;
 static int s_brightness = -1;
 
 /* Widgets of the current layout (rebuilt when the screen turns) */
 static struct {
-	lv_obj_t *containers_dot, *containers, *updated, *wifi_dot, *wifi, *pi_dot, *pi, *batt_dot, *batt;
+	lv_obj_t *containers_dot, *containers, *updated, *wifi_dot, *wifi, *pi_dot, *pi, *batt_dot, *batt, *cam_dot, *cam, *pills;
+	int pills_y;
 	lv_obj_t *clock, *date;
 	lv_obj_t *weather_icon, *weather_temp, *weather_sub, *rain, *rain_hours, *wind, *sun, *hours;
 	lv_obj_t *uptime, *cpu_bar, *cpu, *mem_bar, *mem, *temp_bar, *temp, *disk, *power;
@@ -378,6 +381,11 @@ static void build_header(int W)
 	ui.updated = text(left, font_15, C_MUTED, 0, 0, "");
 	lv_obj_t *right = row(hdr, 10);
 	lv_obj_align(right, LV_ALIGN_RIGHT_MID, -MARGIN, 0);
+	/* shown only while someone watches the camera (GET /camera.mjpg) */
+	ui.cam = pill(right, 40, &ui.cam_dot, DET_NONE);
+	lv_label_set_text(ui.cam, "Camera live");
+	lv_obj_set_style_text_color(ui.cam, C_BAD, 0);
+	lv_obj_add_flag(lv_obj_get_parent(ui.cam), LV_OBJ_FLAG_HIDDEN);
 	ui.batt = pill(right, 40, &ui.batt_dot, DET_DEVICE);
 	ui.wifi = pill(right, 40, &ui.wifi_dot, DET_DEVICE);
 	ui.pi = pill(right, 40, &ui.pi_dot, DET_SOURCES);
@@ -500,11 +508,13 @@ static lv_obj_t *build_pills(lv_obj_t *p, int x, int y, int w)
 	lv_obj_set_width(r, w);
 	lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW_WRAP);
 	lv_obj_set_style_pad_row(r, 12, 0);
-	ui.claude = pill(r, 46, NULL, DET_CLAUDE);
 	ui.pandora = pill(r, 46, NULL, DET_PANDORA);
 	ui.lotto = pill(r, 46, NULL, DET_LOTTO);
 	ui.receipts = pill(r, 46, NULL, DET_RECEIPTS);
 	ui.devices = pill(r, 46, NULL, DET_DEVICES);
+	ui.claude = pill(r, 46, NULL, DET_CLAUDE); /* lowest priority: last */
+	ui.pills = r;
+	ui.pills_y = y;
 	return r;
 }
 
@@ -1300,6 +1310,12 @@ static void refresh_tiles(void)
 			i++;
 		}
 	}
+	/* The pills wrap onto more lines once their text arrives: keep the diet card below them */
+	if (ui.pills && ui.diet_card) {
+		lv_obj_update_layout(ui.pills);
+		ui.diet_y = ui.pills_y + lv_obj_get_height(ui.pills) + GAP;
+		lv_obj_set_y(ui.diet_card, ui.diet_y);
+	}
 	fill_diet();
 }
 
@@ -1326,6 +1342,11 @@ static void tick(lv_timer_t *t)
 	if (want >= 0 && want != s_rot) {
 		apply_rotation(want);
 	}
+	if (s_scroll_by) {
+		int dy = s_scroll_by;
+		s_scroll_by = 0;
+		lv_obj_scroll_by_bounded(s_body && s_overlay ? s_body : s_content, 0, -dy, LV_ANIM_ON);
+	}
 	if (s_scroll_req >= 0) {
 		lv_obj_scroll_to_y(s_content, s_scroll_req, LV_ANIM_ON);
 		s_scroll_req = -1;
@@ -1340,6 +1361,13 @@ static void tick(lv_timer_t *t)
 			bsp_display_brightness_set(want_b);
 			s_brightness = want_b;
 		}
+	}
+
+	set_dot(ui.cam_dot, C_BAD);
+	if (camera_live()) {
+		lv_obj_remove_flag(lv_obj_get_parent(ui.cam), LV_OBJ_FLAG_HIDDEN);
+	} else {
+		lv_obj_add_flag(lv_obj_get_parent(ui.cam), LV_OBJ_FLAG_HIDDEN);
 	}
 
 	batt_info_t bi = battery_info();
@@ -1415,6 +1443,11 @@ void ui_tap(int x, int y)
 	s_tap_x = x;
 	s_tap_y = y;
 	s_tap_reads = 3;
+}
+
+void ui_scroll_by(int dy)
+{
+	s_scroll_by += dy;
 }
 
 void ui_scroll_to(int y)
