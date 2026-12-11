@@ -1,14 +1,63 @@
 # tab5
 
-Firmware for an M5Stack Tab5 (ESP32-P4, 5" 1280×720 touch screen, ESP32-C6 for Wi-Fi).
+**A home dashboard for the M5Stack Tab5**: ESP-IDF firmware for its ESP32-P4 (5" 1280×720 touch screen,
+ESP32-C6 for Wi-Fi) that turns it into the always-on screen of **homepi**, the Raspberry Pi from
+[raspberry-projects](https://github.com/bozek-lu/raspberry-projects).
 
-Right now it is a **home dashboard** for homepi, the Raspberry Pi: clock and weather (with an
-Open-Meteo forecast), Pi health, today's catering meals, budget, piano songs, and summary pills for
-Claude, Pandora, Lotto, receipts and the LAN. Every tile and pill opens a details panel when tapped;
-the page scrolls (full diet menu for today and the next day at the bottom) and turns with the
-device (landscape 1280×720 or portrait 720×1280, from the BMI270 motion sensor).
+- **At a glance**: clock and weather (with an Open-Meteo forecast), Pi health, today's catering meals,
+  budget, piano songs, and pills for Pandora, Lotto, receipts, the LAN and Claude. Every tile and pill
+  opens a details panel; the page scrolls to the full diet menu for today and the next day.
+- **Turns with the device**: landscape or portrait, from the BMI270 motion sensor.
+- **Battery aware**: charge level and estimated time left on the NP-F550 battery.
+- **Remote**: `tab5.local` shows the screen live (view-only) and the front camera, at home or through
+  homepi over Tailscale; updates go over Wi-Fi with rollback.
+- **Private camera**: it runs only while someone watches, the screen then turns red with a Lock button,
+  and only a finger on the Tab5 can lock or unlock it.
 
-![design](docs/home.png)
+| Landscape | Portrait |
+|---|---|
+| ![Dashboard in landscape](docs/dashboard-landscape.png) | ![Dashboard in portrait](docs/dashboard-portrait.png) |
+
+| Someone is watching | Camera lock (tap the pill) |
+|---|---|
+| ![Red camera warning](docs/camera-warning.png) | ![Camera lock panel](docs/camera-lock.png) |
+
+Budget figures are pixelated in these screenshots. The original design sketch is in `docs/home.png`.
+
+## How it works with homepi
+
+The Tab5 shows what the Pi collects, and the Pi shows (and relays) the Tab5:
+
+```mermaid
+flowchart LR
+    subgraph pi["homepi: Raspberry Pi 4 (raspberry-projects)"]
+        status["pi_status.py<br/>/status/*.json"]
+        glances["Glances API"]
+        songs["Piano song server :8095"]
+        homepage["Homepage dashboard"]
+        proxy["Tab5 proxy :8097<br/>tailnet :8446"]
+        pandora["Pandora Telegram bot"]
+    end
+    tab5["Tab5 (this firmware)<br/>tab5.local"]
+    phone["Phone / laptop<br/>at home or on Tailscale"]
+
+    status -- "status, weather, budget, diet,<br/>Lotto, receipts, devices" --> tab5
+    glances -- "CPU, memory, containers" --> tab5
+    songs -- "songs.json" --> tab5
+    pandora -- "writes" --> status
+    tab5 -- "status.json: battery, Wi-Fi, camera" --> status
+    status -- "tab5.json" --> homepage
+    homepage -- "Tab5 tile link" --> phone
+    phone -- "view-only screen, live camera" --> proxy
+    proxy --> tab5
+```
+
+- The Pi's `pi_status.py` gathers everything once a minute into small JSON files; the Tab5 only reads
+  them (no secrets on the Tab5 apart from Wi-Fi), and polls the Pi's Glances and song server directly.
+- The Pi reads the Tab5's `status.json` back for its Homepage **Tab5** tile (battery, Wi-Fi, uptime,
+  SD card), so the Tab5 can be checked from anywhere on the tailnet.
+- The Pi's `tab5-proxy` publishes the Tab5's own page on the tailnet only
+  (`https://homepi.<tailnet>.ts.net:8446`); at home the Homepage tile links straight to `tab5.local`.
 
 ## Data sources (all on the LAN)
 
