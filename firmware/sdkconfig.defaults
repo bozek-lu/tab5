@@ -77,3 +77,6 @@ CONFIG_CAMERA_SC202CS_MIPI_DEFAULT_FMT_RAW10_1600X1200_30FPS=y
 # correction fails and the picture turns green. camera/sc202cs.json uses a neutral matrix instead.
 CONFIG_CAMERA_SC202CS_CUSTOMIZED_IPA_JSON_CONFIGURATION_FILE=y
 CONFIG_CAMERA_SC202CS_CUSTOMIZED_IPA_JSON_CONFIGURATION_FILE_PATH="camera/sc202cs.json"
+
+# Power saving: power.c sets the processor to 180 MHz (360 while the camera is in use)
+CONFIG_PM_ENABLE=y

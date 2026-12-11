@@ -17,6 +17,7 @@
 #include "nvs_flash.h"
 #include "orient.h"
 #include "battery.h"
+#include "power.h"
 #include "events.h"
 #include "esp_app_desc.h"
 #include "nvs.h"
@@ -119,6 +120,7 @@ static void log_boot_event(void)
 void app_main(void)
 {
 	remote_log_init();
+	power_init();
 
 	esp_err_t err = nvs_flash_init();
 	if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {

@@ -18,6 +18,7 @@
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "battery.h"
+#include "power.h"
 #include "camera.h"
 #include "fonts.h"
 #include "orient.h"
@@ -1218,6 +1219,8 @@ static void detail_device(void)
 		snprintf(buf, sizeof buf, "%.0f of 2000 mAh left (counted), %.2f V, %+.0f mA (+ = charging)", bi.mah_left,
 		         bi.volts, bi.ma);
 		d_kv("Battery details", buf);
+		snprintf(buf, sizeof buf, "processor %d MHz, Wi-Fi power save %s", power_cpu_mhz(), power_wifi_ps());
+		d_kv("Power saving", buf);
 		/* What uses it: average draw measured per condition while on battery */
 		batt_load_t loads[BATT_LOADS];
 		int n = battery_loads(loads);

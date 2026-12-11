@@ -5,6 +5,7 @@
 #include "wifi.h"
 
 #include "creds.h"
+#include "power.h"
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -99,6 +100,7 @@ esp_err_t tab5_wifi_start(void)
 	strlcpy((char *)cfg.sta.password, creds_password(), sizeof cfg.sta.password);
 	cfg.sta.threshold.authmode = strlen(creds_password()) ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
 	cfg.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
+	cfg.sta.listen_interval = 3; /* with power save: wake for every third beacon */
 
 	ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
 	ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &cfg));
@@ -108,6 +110,7 @@ esp_err_t tab5_wifi_start(void)
 		s_state = WIFI_STATE_FAILED;
 		return err;
 	}
+	power_wifi_ready();
 	if (strlen(creds_ssid()) == 0) {
 		ESP_LOGW(TAG, "no Wi-Fi set up: copy main/secrets.example.h to main/secrets.h and fill it in");
 	} else {

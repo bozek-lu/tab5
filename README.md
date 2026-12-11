@@ -114,8 +114,16 @@ esp_hosted 1.4.x; moving to esp_hosted 2.x needs the C6 firmware updated first.
 ## Battery
 
 The NP-F550 pack (2S Li-ion, 2000 mAh) is read from the INA226 at I2C 0x41 (5 mOhm shunt). The header pill
-shows the charge and the estimated time left (or to full); the estimate uses about a minute of average
-current, so it settles after a minute. The firmware turns charging on (expander 0x44, P7), which the BSP
+shows the charge and the estimated time left (or to full). The charge is counted from the current
+(coulomb counting, saved across restarts), not read off the voltage, which sags under load and fell much
+faster than the real drain; the voltage only gives the starting point, corrects the count near empty, and a
+finished charge sets 100%. Time left uses a 7-minute average. Tapping the pill shows the draw measured for
+each screen brightness, with and without the camera (also `status.json` `battery.loads`).
+
+To last longer the processor runs at 180 MHz instead of 360 (the display driver keeps it from scaling
+by itself; memory and bus clocks stay the same) and Wi-Fi uses maximum power save (wakes every third
+beacon, so a request can take up to about 3 s). Both go back to full while the camera is in use
+(`power.c`). The firmware turns charging on (expander 0x44, P7), which the BSP
 does not. Never create the esp_io_expander driver for 0x44: it resets the chip and cuts the Wi-Fi chip's power.
 
 Away from home, homepi passes this page through to the tailnet (`https://homepi.<tailnet>.ts.net:8446`)

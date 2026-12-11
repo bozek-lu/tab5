@@ -16,6 +16,7 @@
 #include "linux/videodev2.h"
 #include "nvs.h"
 #include "events.h"
+#include "power.h"
 #include "esp_timer.h"
 #include "config.h"
 #include "driver/ppa.h"
@@ -259,6 +260,7 @@ esp_err_t camera_acquire(void)
 		camera_viewer(who, sizeof who);
 		s_on_since = esp_timer_get_time();
 		events_add("camera_on", "Camera on: %s", who[0] ? who : "someone");
+		power_camera(true);
 	}
 	return err;
 }
@@ -285,6 +287,7 @@ void camera_release(void)
 		camera_viewer(who, sizeof who);
 		events_add("camera_off", "Camera off after %lld s (%s)", (esp_timer_get_time() - s_on_since) / 1000000,
 		           who[0] ? who : "someone");
+		power_camera(false);
 	}
 }
 

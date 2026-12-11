@@ -19,6 +19,7 @@
 #include "freertos/FreeRTOS.h"
 #include "lvgl.h"
 #include "battery.h"
+#include "power.h"
 #include "cJSON.h"
 #include "camera.h"
 #include "jpegenc.h"
@@ -382,6 +383,8 @@ static esp_err_t status_json_get(httpd_req_t *req)
 	}
 	cJSON_AddStringToObject(j, "sd", sd);
 	cJSON_AddBoolToObject(j, "camera_live", camera_live());
+	cJSON_AddNumberToObject(j, "cpu_mhz", power_cpu_mhz());
+	cJSON_AddStringToObject(j, "wifi_power_save", power_wifi_ps());
 	cJSON_AddBoolToObject(j, "camera_blocked", camera_blocked());
 	cJSON_AddNumberToObject(j, "events_last", events_last());
 	cJSON_AddBoolToObject(j, "updating", s_updating);

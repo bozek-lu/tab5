@@ -1,0 +1,12 @@
+#pragma once
+#include <stdbool.h>
+
+/* Battery savers: processor at half speed (the display keeps it from scaling by itself) and Wi-Fi
+ * power save; both go back to full while the camera is in use, so the stream stays smooth. */
+void power_init(void);
+/* After Wi-Fi has started: turn its power save on (or off while the camera is in use) */
+void power_wifi_ready(void);
+void power_camera(bool live);
+/* Current processor speed (MHz) and Wi-Fi power save, for the details panel and status.json */
+int power_cpu_mhz(void);
+const char *power_wifi_ps(void);

@@ -43,7 +43,8 @@ since a broken push reaches the device (a build that cannot get online rolls bac
 - `events.c`: numbered events (NVS seq, SD `/sdcard/tab5/events.jsonl`, last 64 in PSRAM) for `GET /events.json`;
   homepi turns them into Telegram alerts and `notifications.json` (Alerts pill, `SRC_ALERTS`)
 - `remote.c` `POST /update`: installs the `firmware-latest` GitHub release (`FIRMWARE_URL`) with esp_https_ota
-- `battery.c`: INA226 battery reading, charging on (raw I2C to expander 0x44; never the driver, it resets the chip and powers off the C6)
+- `power.c`: processor at 180 MHz and Wi-Fi max power save, full while the camera is in use (needs CONFIG_PM_ENABLE)
+- `battery.c`: coulomb-counted charge (NVS), draw per brightness/camera; INA226 battery reading, charging on (raw I2C to expander 0x44; never the driver, it resets the chip and powers off the C6)
 - `web/index.html`: the page served at `/` to browsers (relative links: homepi proxies it under the tailnet)
 - `fonts.c`: Tiny TTF fonts
 - `config.h`: non-secret settings; `secrets.h` (ignored) holds Wi-Fi, the OTA key, homepi's address and the forecast location
