@@ -45,9 +45,9 @@ esp_err_t jpegenc_encode(const jpeg_encode_cfg_t *cfg, const uint8_t *in, uint32
 	if (err != ESP_OK) {
 		return err;
 	}
-	/* The JPEG encoder, the screen rotation (PPA) and the copy to the panel share the 2D DMA. Together they
-	 * once lost a transfer: the encoder timed out and the rotation, which waits forever, froze the screen
-	 * and everything that waits for it. So encode only while LVGL is not drawing (its lock). */
+	/* Encode only while LVGL is not drawing (its lock): the encoder shares the 2D DMA with the screen rotation
+	 * (PPA), and after an encoder timeout the IDF may cancel a transfer that belongs to the PPA by then, which
+	 * would leave LVGL waiting forever. */
 	if (!bsp_display_lock(2000)) {
 		return ESP_ERR_TIMEOUT;
 	}

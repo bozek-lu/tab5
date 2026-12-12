@@ -1,12 +1,9 @@
 /*
  * Power saving.
  *
- * Processor: the MIPI-DSI display driver holds a "CPU at max" lock for as long as the screen is on,
- * so automatic frequency scaling never lowers the clock. Instead the maximum itself is set to 180 MHz
- * (half of 360). Only the cores slow down: at 180 MHz the P4 keeps memory, system and APB clocks the
- * same as at 360 (see rtc_clk_cpu_freq_to_cpll_mhz), so the display, PSRAM and SDIO are unaffected.
- * The cores already sleep (WFI) when idle; this lowers what they burn while drawing.
- * While the camera is in use the maximum goes back to 360 MHz (ISP, PPA turning, JPEG).
+ * Processor: always 360 MHz. 180 MHz saved some power, but the display then got its picture from PSRAM too
+ * late about 20 times a second ("underrun" in the serial log) and the panel went to one plain colour. At
+ * 360 MHz there were no underruns, even with the camera streaming (measured on 2026-12-12).
  *
  * Wi-Fi (on the C6): maximum modem power save, waking every third beacon (about 300 ms), so a request
  * to the Tab5 can wait that long to be answered; none while the camera streams or someone is talking.
@@ -21,7 +18,6 @@
 
 static const char *TAG = "power";
 
-#define SAVE_MHZ 180
 #define FULL_MHZ 360
 
 static bool s_camera, s_voice;
@@ -60,7 +56,7 @@ static void set_wifi(void)
 void power_init(void)
 {
 	s_lock = xSemaphoreCreateMutex();
-	set_cpu(SAVE_MHZ);
+	set_cpu(FULL_MHZ);
 	ESP_LOGI(TAG, "processor at %d MHz", s_mhz);
 }
 
@@ -76,7 +72,6 @@ void power_wifi_ready(void)
 void power_camera(bool live)
 {
 	s_camera = live;
-	set_cpu(live ? FULL_MHZ : SAVE_MHZ);
 	set_wifi();
 	ESP_LOGI(TAG, "%s: processor %d MHz, Wi-Fi power save %s", live ? "camera on" : "camera off", s_mhz,
 	         power_wifi_ps());

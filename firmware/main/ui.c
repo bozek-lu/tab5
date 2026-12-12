@@ -1922,10 +1922,25 @@ bool ui_rotation_forced(void)
 	return s_forced >= 0;
 }
 
+/* Redraw only whole blocks of 16 x 16 pixels (64 wide: what the PPA writes at once). The PPA, which rotates every
+ * redrawn strip, works in such blocks, and with a partly filled last one it sometimes never finished while the
+ * camera kept the memory busy (seen with 1024 x 70). LVGL waits for it forever, so the screen froze. LVGL also
+ * asks here how many rows fit its buffer, so the strips come out whole too. */
+static void whole_blocks(lv_event_t *e)
+{
+	lv_area_t *a = lv_event_get_param(e);
+	lv_display_t *d = lv_event_get_target(e);
+	a->x1 &= ~63;
+	a->y1 &= ~15;
+	a->x2 = LV_MIN(a->x2 | 63, lv_display_get_horizontal_resolution(d) - 1);
+	a->y2 = LV_MIN(a->y2 | 15, lv_display_get_vertical_resolution(d) - 1);
+}
+
 void ui_init(lv_display_t *disp, homepi_docs_t *docs)
 {
 	s_disp = disp;
 	s_docs = docs;
+	lv_display_add_event_cb(disp, whole_blocks, LV_EVENT_INVALIDATE_AREA, NULL);
 
 	lv_indev_t *touch = bsp_display_get_input_dev();
 	s_touch_indev = touch;

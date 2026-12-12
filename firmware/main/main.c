@@ -93,14 +93,23 @@ static void homepi_task(void *arg)
 		homepi_merge(&s_docs, fresh, tried);
 		ui_refresh();
 		bsp_display_unlock();
-		ESP_LOGI(TAG, "homepi data updated (free heap %u, internal %u)", (unsigned)esp_get_free_heap_size(),
-		         (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+		ESP_LOGI(TAG, "homepi data updated (free heap %u, internal %u, DMA %u, lowest %u, largest block %u)",
+		         (unsigned)esp_get_free_heap_size(), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+		         (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA),
+		         (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA),
+		         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
 		vTaskDelay(pdMS_TO_TICKS(REFRESH_SECONDS * 1000));
 	}
 }
 
+/* Internal memory is small and shared by Wi-Fi, SD card and camera; the drivers that fail for lack of it say little */
+static void alloc_failed(size_t size, uint32_t caps, const char *function)
+{
+	ESP_DRAM_LOGE("memory", "no room for %u bytes (caps 0x%x) in %s", (unsigned)size, (unsigned)caps, function);
+}
+
 /* If the screen's lock cannot be had for half a minute the drawing task hangs (it can wait forever for the
- * 2D DMA), and with it touch, data and in the end the web server. Only a restart helps. */
+ * PPA), and with it touch, data and in the end the web server. Only a restart helps. */
 static void screen_watch_task(void *arg)
 {
 	while (true) {
@@ -153,6 +162,7 @@ static void log_boot_event(void)
 void app_main(void)
 {
 	remote_log_init();
+	heap_caps_register_failed_alloc_callback(alloc_failed);
 	power_init();
 
 	esp_err_t err = nvs_flash_init();

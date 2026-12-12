@@ -43,7 +43,8 @@ since a broken push reaches the device (a build that cannot get online rolls bac
 - `events.c`: numbered events (NVS seq, SD `/sdcard/tab5/events.jsonl`, last 64 in PSRAM) for `GET /events.json`;
   homepi turns them into Telegram alerts and `notifications.json` (Alerts pill, `SRC_ALERTS`)
 - `remote.c` `POST /update`: installs the `firmware-latest` GitHub release (`FIRMWARE_URL`) with esp_https_ota
-- `power.c`: processor at 180 MHz and Wi-Fi max power save, full while the camera is in use (needs CONFIG_PM_ENABLE)
+- `power.c`: Wi-Fi max power save, off while the camera or talk is in use. Keep the processor at 360 MHz: at 180 the display
+  underruns ("can't fetch data from external memory fast enough" on serial) and the panel goes to one colour
 - `talk.c`: walkie-talkie with a browser through homepi (TCP :8099 to raspberry-projects `server/tab5/talk.py`, opened on
   `POST /talk/connect` or when Talk is pressed). Half duplex, ES8388 out / ES7210 in at 16 kHz. `talk_press()` is the only thing
   that opens the microphones and only `real_touch()` in ui.c may call it: keep it that way
@@ -56,9 +57,12 @@ since a broken push reaches the device (a build that cannot get online rolls bac
 
 - Internal RAM is scarce (Wi-Fi/SDIO need it): keep big buffers in PSRAM. It once ran out during a
   screenshot and killed networking; `GET /` shows free internal RAM.
-- The screen rotation (PPA), the copy to the panel and the JPEG encoder share the 2D DMA: use the PPA or JPEG only while
-  holding the LVGL lock, and never redraw needlessly from timers. A lost transfer froze the screen on 2026-12-12
-  (`screen_watch_task` in main.c restarts if it happens again).
+- The PPA (screen rotation) can hang for good on a block that is not a whole number of 16 x 16 tiles while the camera
+  keeps memory busy, and LVGL then waits forever. `whole_blocks()` in ui.c rounds every redrawn area: keep it, and give
+  the PPA only sizes that divide by 16. Use the PPA and the JPEG encoder only while holding the LVGL lock.
+  `screen_watch_task` in main.c restarts if the screen hangs anyway.
+- Internal (DMA) memory is tight with camera + talk + screenshots: big buffers go to PSRAM, queues stay short. Serial
+  shows "no room for ..." for every failed allocation, and free/largest block every 30 s.
 - LVGL rotates touch points itself (`lv_display_rotate_point`); do not transform them again.
 - Hold the LVGL lock (`bsp_display_lock`) around every `lv_*` call outside LVGL timers/events.
 - Montserrat has no emoji: `homepi.c` strips emoji and symbols from the Pi's strings.

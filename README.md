@@ -125,10 +125,9 @@ faster than the real drain; the voltage only gives the starting point, corrects 
 finished charge sets 100%. Time left uses a 7-minute average. Tapping the pill shows the draw measured for
 each screen brightness, with and without the camera (also `status.json` `battery.loads`).
 
-To last longer the processor runs at 180 MHz instead of 360 (the display driver keeps it from scaling
-by itself; memory and bus clocks stay the same) and Wi-Fi uses maximum power save (wakes every third
-beacon, so a request can take up to about 3 s). Both go back to full while the camera is in use
-(`power.c`). The firmware turns charging on (expander 0x44, P7), which the BSP
+To last longer Wi-Fi uses maximum power save (wakes every third beacon, so a request can take up to about
+3 s), except while the camera or the walkie-talkie is in use (`power.c`). The processor stays at 360 MHz: at
+180 MHz the display did not get its picture from memory in time and went to one plain colour. The firmware turns charging on (expander 0x44, P7), which the BSP
 does not. Never create the esp_io_expander driver for 0x44: it resets the chip and cuts the Wi-Fi chip's power.
 
 Away from home, homepi passes this page through to the tailnet (`https://homepi.<tailnet>.ts.net:8446`)
