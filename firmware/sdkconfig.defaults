@@ -86,3 +86,7 @@ CONFIG_CAMERA_SC202CS_CUSTOMIZED_IPA_JSON_CONFIGURATION_FILE_PATH="camera/sc202c
 
 # Power management locks (power.c)
 CONFIG_PM_ENABLE=y
+
+# Piano on the USB-A port: the EZ-310 is a USB audio + MIDI device, its descriptor can be longer than the
+# default 256 bytes, which would make it fail to connect
+CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE=1024

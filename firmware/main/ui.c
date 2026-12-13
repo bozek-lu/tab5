@@ -23,30 +23,17 @@
 #include "camera.h"
 #include "fonts.h"
 #include "orient.h"
+#include "practice.h"
+#include "ui_kit.h"
 #include "wifi.h"
 
 static const char *TAG = "ui";
 
-/* Colours from the design mockup */
-#define C_BG     lv_color_hex(0x0f1218)
-#define C_PANEL  lv_color_hex(0x171b23)
-#define C_PANEL2 lv_color_hex(0x1e2430)
-#define C_LINE   lv_color_hex(0x2a3140)
-#define C_TEXT   lv_color_hex(0xe8ecf3)
-#define C_MUTED  lv_color_hex(0x8b94a7)
-#define C_ACCENT lv_color_hex(0x4cc2ff)
-#define C_OK     lv_color_hex(0x4fd18b)
-#define C_WARN   lv_color_hex(0xffc24c)
-#define C_BAD    lv_color_hex(0xff5d6c)
-#define C_PURPLE lv_color_hex(0xb48cff)
-
-#define HEADER_H 64
-#define MARGIN   20
-#define GAP      16
-
 static const char *const MONTHS[] = {"January", "February", "March",     "April",   "May",      "June",
                                      "July",    "August",   "September", "October", "November", "December"};
 static const char *const DAYS[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
+
+#define TILE_SONGS 2 /* on the piano tile, above its Practice button */
 
 typedef enum {
 	DET_NONE = -1,
@@ -87,7 +74,7 @@ static struct {
 	lv_obj_t *uptime, *cpu_bar, *cpu, *mem_bar, *mem, *temp_bar, *temp, *disk, *power;
 	lv_obj_t *meals_title, *meals_kcal, *meal_dot[3], *meal_line[3], *meal_state[3], *meal_name[3];
 	lv_obj_t *budget_title, *fin_updated, *month_out, *top_month, *last_month, *balance;
-	lv_obj_t *song_count, *song_title[3], *song_meta[3];
+	lv_obj_t *song_count, *song_title[TILE_SONGS], *song_meta[TILE_SONGS];
 	lv_obj_t *claude, *pandora, *lotto, *receipts, *devices, *alerts, *alerts_dot, *talk, *talk_dot;
 	lv_obj_t *diet_card;
 	int diet_x, diet_y, diet_w;
@@ -95,55 +82,6 @@ static struct {
 } ui;
 
 /* ======================= widget helpers ======================= */
-
-/* Inner parts of a tile: not clickable, so a tap anywhere lands on the tile itself */
-static void passive(lv_obj_t *o)
-{
-	lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
-	lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
-}
-
-static lv_obj_t *box(lv_obj_t *parent, int x, int y, int w, int h, lv_color_t bg, int radius)
-{
-	lv_obj_t *o = lv_obj_create(parent);
-	lv_obj_remove_style_all(o);
-	lv_obj_set_pos(o, x, y);
-	lv_obj_set_size(o, w, h);
-	lv_obj_set_style_bg_color(o, bg, 0);
-	lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
-	lv_obj_set_style_radius(o, radius, 0);
-	passive(o);
-	return o;
-}
-
-static lv_obj_t *text(lv_obj_t *parent, const lv_font_t *font, lv_color_t color, int x, int y, const char *t)
-{
-	lv_obj_t *l = lv_label_create(parent);
-	lv_obj_set_style_text_font(l, font, 0);
-	lv_obj_set_style_text_color(l, color, 0);
-	lv_label_set_text(l, t ? t : "");
-	lv_obj_set_pos(l, x, y);
-	passive(l);
-	return l;
-}
-
-static lv_obj_t *text_right(lv_obj_t *parent, const lv_font_t *font, lv_color_t color, int x_from_right, int y,
-                            const char *t)
-{
-	lv_obj_t *l = text(parent, font, color, 0, 0, t);
-	lv_obj_align(l, LV_ALIGN_TOP_RIGHT, -x_from_right, y);
-	return l;
-}
-
-static lv_obj_t *text_clip(lv_obj_t *parent, const lv_font_t *font, lv_color_t color, int x, int y, int width,
-                           const char *t)
-{
-	lv_obj_t *l = text(parent, font, color, x, y, t);
-	/* one line high, or LVGL wraps instead of cutting with "..." */
-	lv_obj_set_size(l, width, lv_font_get_line_height(font));
-	lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
-	return l;
-}
 
 static void set(lv_obj_t *label, const char *s)
 {
@@ -503,16 +441,24 @@ static void build_budget(lv_obj_t *p, int x, int y, int w, int h)
 	lv_obj_add_event_cb(bal_box, balance_clicked, LV_EVENT_CLICKED, NULL);
 }
 
+static void practice_clicked(lv_event_t *e)
+{
+	practice_open();
+}
+
 static void build_piano(lv_obj_t *p, int x, int y, int w, int h)
 {
 	lv_obj_t *t = tile(p, x, y, w, h, DET_PIANO);
 	tile_title(t, "PIANO");
 	ui.song_count = text_right(t, font_14, C_MUTED, 20, 22, "");
-	for (int i = 0; i < 3; i++) {
+	for (int i = 0; i < TILE_SONGS; i++) {
 		lv_obj_t *b = box(t, 20, 52 + i * 64, w - 40, 56, C_PANEL2, 10);
 		ui.song_title[i] = text_clip(b, font_17, C_TEXT, 14, 7, w - 68, "");
 		ui.song_meta[i] = text_clip(b, font_14, C_MUTED, 14, 31, w - 68, "");
 	}
+	lv_obj_t *go = button(t, font_20, "Practice", practice_clicked);
+	lv_obj_set_pos(go, 20, 52 + TILE_SONGS * 64);
+	lv_obj_set_size(go, w - 40, 56);
 }
 
 static lv_obj_t *build_pills(lv_obj_t *p, int x, int y, int w)
@@ -991,7 +937,7 @@ static void song_meta(const cJSON *s, char *out, size_t size, bool long_form)
 }
 
 /* Songs newest first; caller frees */
-static cJSON **sorted_songs(int *n_out)
+cJSON **ui_songs(int *n_out)
 {
 	const cJSON *songs = doc(SRC_SONGS);
 	int n = cJSON_GetArraySize(songs);
@@ -1014,7 +960,7 @@ static cJSON **sorted_songs(int *n_out)
 static void detail_piano(void)
 {
 	int n;
-	cJSON **songs = sorted_songs(&n);
+	cJSON **songs = ui_songs(&n);
 	char meta[96];
 	for (int i = 0; i < n; i++) {
 		song_meta(songs[i], meta, sizeof meta, true);
@@ -1577,6 +1523,7 @@ static void build(void)
 	ui.diet_y = pills_y + pills_h + GAP;
 	ui.diet_w = cw;
 	ui.diet_card = tile(c, x0, ui.diet_y, cw, 100, DET_DIET);
+	practice_rebuild(); /* covers the dashboard while it is open */
 }
 
 /* ======================= refresh ======================= */
@@ -1719,11 +1666,11 @@ static void refresh_tiles(void)
 	}
 
 	int n;
-	cJSON **songs = sorted_songs(&n);
+	cJSON **songs = ui_songs(&n);
 	if (doc(SRC_SONGS)) {
 		lv_label_set_text_fmt(ui.song_count, "%d songs", n);
 	}
-	for (int i = 0; i < 3; i++) {
+	for (int i = 0; i < TILE_SONGS; i++) {
 		lv_label_set_text(ui.song_title[i], i < n ? jstr(songs[i], "title") : "");
 		if (i < n) {
 			song_meta(songs[i], buf, sizeof buf, false);

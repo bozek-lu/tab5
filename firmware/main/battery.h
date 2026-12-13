@@ -7,6 +7,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#include "esp_err.h"
+
 typedef enum {
 	BATT_UNKNOWN,     /* monitor not found or no reading yet */
 	BATT_NONE,        /* no battery in the slot */
@@ -45,3 +47,5 @@ void battery_set_brightness(int percent);
 int battery_loads(batt_load_t *out);
 /* Full-battery runtime at a given draw, in hours */
 float battery_hours_at(float ma);
+/* 5 V on the USB-A port (off until asked for); the same chip powers Wi-Fi, so only this file writes to it */
+esp_err_t battery_usb_power(bool on);

@@ -6,11 +6,15 @@
 
 #include <stdbool.h>
 
+#include "cJSON.h"
 #include "homepi.h"
 #include "lvgl.h"
 
 /** Build the UI and start its timers. LVGL lock held. docs stays owned by the caller. */
 void ui_init(lv_display_t *disp, homepi_docs_t *docs);
+
+/** Piano songs (title, file, seconds...), newest first; caller frees the array only. LVGL lock held. */
+cJSON **ui_songs(int *n);
 
 /** New data arrived in docs. LVGL lock held. */
 void ui_refresh(void);

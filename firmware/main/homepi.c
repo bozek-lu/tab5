@@ -46,8 +46,9 @@ static bool url_for(int i, char *out, size_t size)
 	return true;
 }
 
-/* GET a URL into a malloc'd, NUL-terminated buffer. NULL on any error or non-200 status. */
-static char *http_get(const char *url)
+/* GET a URL into a malloc'd, NUL-terminated buffer. NULL on any error or non-200 status, or when the body
+ * is shorter than announced. */
+static char *http_get(const char *url, size_t *size)
 {
 	esp_http_client_config_t cfg = {.url = url, .timeout_ms = 6000, .buffer_size = 2048};
 	if (strncmp(url, "https:", 6) == 0) {
@@ -62,7 +63,7 @@ static char *http_get(const char *url)
 		ESP_LOGW(TAG, "%s: no connection", url);
 		goto out;
 	}
-	esp_http_client_fetch_headers(h);
+	int64_t expected = esp_http_client_fetch_headers(h);
 	int status = esp_http_client_get_status_code(h);
 	if (status != 200) {
 		ESP_LOGW(TAG, "%s: HTTP %d", url, status);
@@ -87,8 +88,16 @@ static char *http_get(const char *url)
 		}
 		len += n;
 	}
+	if (buf && expected > 0 && (int64_t)len < expected) {
+		ESP_LOGW(TAG, "%s: cut off after %u bytes", url, (unsigned)len);
+		free(buf);
+		buf = NULL;
+	}
 	if (buf) {
 		buf[len] = '\0';
+		if (size) {
+			*size = len;
+		}
 	}
 out:
 	esp_http_client_close(h);
@@ -148,7 +157,7 @@ void homepi_fetch(cJSON *fresh[SRC_COUNT], bool tried[SRC_COUNT])
 			continue;
 		}
 		tried[i] = true;
-		char *body = http_get(url);
+		char *body = http_get(url, NULL);
 		if (!body) {
 			continue;
 		}
@@ -163,6 +172,17 @@ void homepi_fetch(cJSON *fresh[SRC_COUNT], bool tried[SRC_COUNT])
 			forecast_at = now;
 		}
 	}
+}
+
+uint8_t *homepi_song(const char *file, size_t *size)
+{
+	char url[640], *p = url;
+	p += snprintf(url, 200, "http://%s" HOMEPI_SONGS_DIR, creds_homepi());
+	for (const unsigned char *c = (const unsigned char *)file; *c && p < url + sizeof url - 4; c++) {
+		bool plain = (*c >= '0' && *c <= '9') || ((*c | 32) >= 'a' && (*c | 32) <= 'z') || strchr("-_.~", *c);
+		p += sprintf(p, plain ? "%c" : "%%%02X", *c);
+	}
+	return (uint8_t *)http_get(url, size);
 }
 
 void homepi_merge(homepi_docs_t *docs, cJSON *fresh[SRC_COUNT], const bool tried[SRC_COUNT])

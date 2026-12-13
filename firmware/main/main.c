@@ -18,9 +18,11 @@
 #include "orient.h"
 #include "battery.h"
 #include "power.h"
+#include "practice.h"
 #include "events.h"
 #include "esp_app_desc.h"
 #include "nvs.h"
+#include <stdlib.h>
 #include <string.h>
 #include "remote.h"
 #include "sdcard.h"
@@ -85,6 +87,11 @@ static void homepi_task(void *arg)
 			events_sd_ready();
 		}
 		check_new_build(server);
+		/* The dashboard is covered during practice: leave memory and Wi-Fi to the piano */
+		if (practice_active() && s_docs.doc[SRC_SONGS]) {
+			vTaskDelay(pdMS_TO_TICKS(1000));
+			continue;
+		}
 
 		cJSON *fresh[SRC_COUNT];
 		bool tried[SRC_COUNT];
@@ -100,6 +107,13 @@ static void homepi_task(void *arg)
 		         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
 		vTaskDelay(pdMS_TO_TICKS(REFRESH_SECONDS * 1000));
 	}
+}
+
+/* JSON documents are thousands of tiny pieces, and malloc keeps pieces up to 64 bytes in internal memory: the
+ * dashboard's data took so much of it that 632 bytes were left while a new copy arrived. All of it goes to PSRAM. */
+static void *json_malloc(size_t size)
+{
+	return heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 }
 
 /* Internal memory is small and shared by Wi-Fi, SD card and camera; the drivers that fail for lack of it say little */
@@ -164,6 +178,7 @@ void app_main(void)
 	remote_log_init();
 	heap_caps_register_failed_alloc_callback(alloc_failed);
 	power_init();
+	cJSON_InitHooks(&(cJSON_Hooks){.malloc_fn = json_malloc, .free_fn = free});
 
 	esp_err_t err = nvs_flash_init();
 	if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {

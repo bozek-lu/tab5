@@ -6,6 +6,8 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <time.h>
 
 #include "cJSON.h"
@@ -38,6 +40,9 @@ void homepi_fetch(cJSON *fresh[SRC_COUNT], bool tried[SRC_COUNT]);
 
 /** Move fetched documents into docs (hold the LVGL lock: the UI reads docs). */
 void homepi_merge(homepi_docs_t *docs, cJSON *fresh[SRC_COUNT], const bool tried[SRC_COUNT]);
+
+/** A MIDI file from homepi's song server, malloc'd (caller frees); NULL when it did not arrive whole. */
+uint8_t *homepi_song(const char *file, size_t *size);
 
 /* Small helpers for reading documents */
 const char *jstr(const cJSON *obj, const char *key); /* "" when missing; numbers formatted */

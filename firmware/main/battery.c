@@ -32,6 +32,7 @@ static const char *TAG = "battery";
 #define EXP_PULL_SEL 0x0D /* 1 = pull-up */
 #define EXP_IN_STA 0x0F
 #define P_WIFI (1 << 0)
+#define P_USB_5V (1 << 3)
 #define P_QC_EN_N (1 << 5)
 #define P_CHG_STAT (1 << 6)
 #define P_CHG_EN (1 << 7)
@@ -335,6 +336,24 @@ void battery_start(void)
 		return;
 	}
 	xTaskCreate(battery_task, "battery", 3072, NULL, 3, NULL);
+}
+
+esp_err_t battery_usb_power(bool on)
+{
+	if (!s_exp) {
+		return ESP_ERR_INVALID_STATE;
+	}
+	esp_err_t err = exp_update(EXP_OUT_SET, on ? P_USB_5V : 0, on ? 0 : P_USB_5V);
+	if (err == ESP_OK) {
+		err = exp_update(EXP_OUT_H_IM, 0, P_USB_5V);
+	}
+	if (err == ESP_OK) {
+		err = exp_update(EXP_IO_DIR, P_USB_5V, 0);
+	}
+	if (err != ESP_OK) {
+		ESP_LOGW(TAG, "USB-A power %s: %s", on ? "on" : "off", esp_err_to_name(err));
+	}
+	return err;
 }
 
 batt_info_t battery_info(void)

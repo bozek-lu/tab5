@@ -8,6 +8,9 @@ ESP32-C6 for Wi-Fi) that turns it into the always-on screen of **homepi**, the R
   budget, piano songs, and pills for Pandora, Lotto, receipts, the LAN and Claude. Every tile and pill
   opens a details panel; the page scrolls to the full diet menu for today and the next day.
 - **Turns with the device**: landscape or portrait, from the BMI270 motion sensor.
+- **Piano practice**: plug a USB MIDI piano (Yamaha EZ-310) into the USB-A port and tap Practice. Songs from
+  homepi fall onto the keys, the piano lights what to play and the song waits for you; practice time is counted
+  and every session saved as a MIDI file.
 - **Battery aware**: charge level and estimated time left on the NP-F550 battery.
 - **Remote**: `tab5.local` shows the screen live (view-only) and the front camera, at home or through
   homepi over Tailscale; updates go over Wi-Fi with rollback.
@@ -155,6 +158,29 @@ changes. It runs a small web server on port 80 (LAN only):
 | `POST /talk/connect` | join the walkie-talkie on homepi now (homepi sends it when someone opens the page); it cannot turn the microphone on |
 | `POST /update` | install the latest GitHub release (`firmware-latest`) and restart; no key, it can only fetch that build; once per 5 minutes |
 | `POST /ota` | new firmware in the body, header `X-Token: <OTA_TOKEN>` |
+
+### Piano practice
+
+Connect the piano's USB TO HOST port to the Tab5's **USB-A** port (USB-A to USB-B cable), tap **Practice** on the
+piano tile and play. The sound comes from the piano; the Tab5 shows the keys about 45 ms after they are pressed
+(measured with simulated notes, up to the end of drawing).
+
+- A session starts with the first note and ends after 2 minutes without one, or with Close. Sessions of 10 notes
+  or more go to the SD card: `/sdcard/piano/<date>_<time>.mid` and one line in `sessions.jsonl`
+  (both under `GET /sd/piano/`). A running session is saved every minute.
+- The screen shows this session, today, the last 7 days and the latest sessions.
+- **Songs** (homepi's song server, newest first): tap one, choose both hands, right or left. The keys to play next
+  light up on the piano and on screen (right hand blue, left orange); the song goes on once all of them were pressed,
+  not necessarily together. Right keys turn green, wrong ones red; **Go back** repeats the last 8 steps. The rules
+  (hands, chords within 60 ms, folding into 61 keys) are those of the iPad tutor in raspberry-projects.
+- Notes sent to the EZ-310's light channels (Functions 042/043, channels 1 and 2) light the keys but also sound, so
+  the Tab5 sets these channels to volume 0, and back to 100 when the screen closes.
+- **Test lights** lights a C major scale on each light channel.
+- Fetching for the dashboard pauses during practice. After 15 minutes without a note or a tap it comes back by itself.
+- The USB-A port has power only while the practice screen is open, so it costs the battery nothing otherwise.
+
+Checked with the real EZ-310 (USB 0499:1710): connection, playing, recording, key lights. Design sketches and plan
+(tempo, play along, loops, sheet music): `bozek-lu/piano-tutor`.
 
 ### Walkie-talkie
 

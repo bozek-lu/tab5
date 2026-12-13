@@ -19,6 +19,7 @@
 #include "freertos/FreeRTOS.h"
 #include "lvgl.h"
 #include "battery.h"
+#include "piano.h"
 #include "power.h"
 #include "cJSON.h"
 #include "camera.h"
@@ -395,6 +396,12 @@ static esp_err_t status_json_get(httpd_req_t *req)
 	cJSON_AddBoolToObject(tj, "mic", tk.mic);
 	cJSON_AddBoolToObject(tj, "do_not_disturb", tk.off);
 	cJSON_AddNumberToObject(tj, "volume", tk.volume);
+	piano_info_t pn = piano_info();
+	cJSON *pj = cJSON_AddObjectToObject(j, "piano");
+	cJSON_AddBoolToObject(pj, "open", pn.open);
+	cJSON_AddBoolToObject(pj, "connected", pn.connected);
+	cJSON_AddBoolToObject(pj, "recording", pn.recording);
+	cJSON_AddNumberToObject(pj, "notes", pn.notes);
 	cJSON_AddNumberToObject(j, "events_last", events_last());
 	cJSON_AddBoolToObject(j, "updating", s_updating);
 	char *s = cJSON_PrintUnformatted(j);

@@ -48,6 +48,18 @@ since a broken push reaches the device (a build that cannot get online rolls bac
 - `talk.c`: walkie-talkie with a browser through homepi (TCP :8099 to raspberry-projects `server/tab5/talk.py`, opened on
   `POST /talk/connect` or when Talk is pressed). Half duplex, ES8388 out / ES7210 in at 16 kHz. `talk_press()` is the only thing
   that opens the microphones and only `real_touch()` in ui.c may call it: keep it that way
+- `piano.c`: USB MIDI piano on the USB-A port (`components/usb_midi_host`, from piano-tutor), sessions recorded as MIDI on
+  the SD card. Runs in a task with its stack in PSRAM: it must not write to flash (NVS). 5 V through `battery_usb_power()`,
+  never `bsp_usb_host_start()` / `bsp_feature_enable()`: they create the 0x44 expander driver (see `battery.c`)
+- `song.c`: MIDI file -> notes with hands; `tutor.c`: lights the next keys and waits for them, in its own task above the
+  screen's priority. Keep the rules the same as the iPad tutor (`raspberry-projects` `server/piano/tutor/index.html`).
+  Never send MIDI from `on_midi()`: it runs in the USB task that has to finish the sending, so it would wait for itself
+- Buttons near the top edge: taps register up to 30 px below a 44 px button (measured 2026-12-12: 42 of 64 missed), so
+  the practice screen gives them tall see-through zones (`zone_button()`), placed on the root because LVGL does not look
+  for children outside their parent
+- cJSON allocates from PSRAM (`json_malloc()` in `main.c`): its small pieces would otherwise fill internal memory
+- `practice.c`: practice screen over the dashboard, redrawn by `practice_rebuild()` after a rotation; the keyboard is one
+  custom-drawn object (61 objects took about 30 KB of internal memory). `ui_kit.h`: colours and helpers shared with `ui.c`
 - `battery.c`: coulomb-counted charge (NVS), draw per brightness/camera; INA226 battery reading, charging on (raw I2C to expander 0x44; never the driver, it resets the chip and powers off the C6)
 - `web/index.html`: the page served at `/` to browsers (relative links: homepi proxies it under the tailnet)
 - `fonts.c`: Tiny TTF fonts
