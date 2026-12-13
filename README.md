@@ -129,8 +129,13 @@ finished charge sets 100%. Time left uses a 7-minute average. Tapping the pill s
 each screen brightness, with and without the camera (also `status.json` `battery.loads`).
 
 To last longer Wi-Fi uses maximum power save (wakes every third beacon, so a request can take up to about
-3 s), except while the camera or the walkie-talkie is in use (`power.c`). The processor stays at 360 MHz: at
-180 MHz the display did not get its picture from memory in time and went to one plain colour. The firmware turns charging on (expander 0x44, P7), which the BSP
+3 s), except while the camera or the walkie-talkie is in use (`power.c`). On battery the backlight also
+goes off after 10 minutes without a touch (`SCREEN_OFF_SECONDS` in `config.h`); tap the screen to bring it back (that tap
+presses nothing). It stays on while charging, while the camera is watched, during talk and in piano practice. Measured on
+2026-12-13: 189 mA (10 h) at 80% brightness, 147 mA (13 h) at 15%, 93 mA (20 h) with the light off.
+
+The processor runs at 360 MHz while the screen is lit: at 180 MHz the display did not get its picture from memory in time and
+went to one plain colour. With the light off it runs at 180 MHz. The firmware turns charging on (expander 0x44, P7), which the BSP
 does not. Never create the esp_io_expander driver for 0x44: it resets the chip and cuts the Wi-Fi chip's power.
 
 Away from home, homepi passes this page through to the tailnet (`https://homepi.<tailnet>.ts.net:8446`)

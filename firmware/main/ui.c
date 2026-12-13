@@ -63,7 +63,8 @@ static volatile int s_scroll_req = -1;
 static volatile int s_scroll_by;
 static lv_obj_t *s_content, *s_overlay;
 static bool s_show_balance;
-static int s_brightness = -1;
+static int s_brightness = -1; /* now, 0 while the backlight is off to save the battery */
+static int s_lit = -1;        /* what it is when on: by day or at night */
 
 /* Widgets of the current layout (rebuilt when the screen turns) */
 static struct {
@@ -1345,7 +1346,11 @@ static void detail_device(void)
 				continue; /* under a minute of data */
 			}
 			char label[48];
-			snprintf(label, sizeof label, "Screen %d%%%s", loads[i].brightness, loads[i].camera ? " + camera" : "");
+			if (loads[i].brightness == 0) {
+				snprintf(label, sizeof label, "Screen off%s", loads[i].camera ? " + camera" : "");
+			} else {
+				snprintf(label, sizeof label, "Screen %d%%%s", loads[i].brightness, loads[i].camera ? " + camera" : "");
+			}
 			snprintf(buf, sizeof buf, "%.0f mA (%.1f W): a full battery lasts %.1f h", loads[i].ma,
 			         loads[i].ma * bi.volts / 1000, battery_hours_at(loads[i].ma));
 			d_kv(label, buf);
@@ -1746,8 +1751,56 @@ static void apply_rotation(int deg)
 	ESP_LOGI(TAG, "screen rotated to %d°", deg);
 }
 
+/* On battery the backlight goes off after SCREEN_OFF_SECONDS without a touch. The display itself keeps running, so
+ * a tap brings the picture back at once. Not on power, nor while the camera is watched (its red warning must be
+ * seen), someone talks or the practice screen is open; those also bring the light back. LVGL task only. */
+static volatile bool s_dark;
+static uint32_t s_needed_at; /* last time there was a reason to stay on other than a touch (lv_tick) */
+
+static void screen_dark(bool dark, const char *why)
+{
+	if (dark == s_dark) {
+		return;
+	}
+	int lit = s_lit > 0 ? s_lit : BRIGHTNESS_DAY;
+	if (!dark) {
+		power_screen_dark(false); /* full speed before the light: see power.c */
+	}
+	s_dark = dark;
+	s_brightness = dark ? 0 : lit;
+	bsp_display_brightness_set(s_brightness);
+	battery_set_brightness(s_brightness);
+	if (dark) {
+		power_screen_dark(true);
+	}
+	ESP_LOGI(TAG, "screen %s: %s, processor %d MHz", dark ? "off" : "on", why, power_cpu_mhz());
+}
+
+static void screen_off_update(void)
+{
+	talk_info_t tk = talk_info();
+	const char *why = battery_info().state != BATT_DISCHARGING ? "on power"
+	                  : camera_live() && !camera_blocked()      ? "camera"
+	                  : tk.mic || tk.incoming                   ? "talk"
+	                  : practice_active()                       ? "practice"
+	                                                            : NULL;
+	if (why) {
+		s_needed_at = lv_tick_get();
+		screen_dark(false, why);
+	} else if (!s_dark && lv_tick_elaps(s_needed_at) > SCREEN_OFF_SECONDS * 1000 &&
+	           lv_display_get_inactive_time(s_disp) > SCREEN_OFF_SECONDS * 1000) {
+		screen_dark(true, "not used");
+	}
+}
+
+bool ui_screen_dark(void)
+{
+	return s_dark;
+}
+
 static void tick(lv_timer_t *t)
 {
+	screen_off_update();
 	int want = s_forced >= 0 ? s_forced : orient_rotation();
 	if (want >= 0 && want != s_rot) {
 		apply_rotation(want);
@@ -1767,7 +1820,8 @@ static void tick(lv_timer_t *t)
 		lv_label_set_text_fmt(ui.clock, "%02d:%02d", tm.tm_hour, tm.tm_min);
 		lv_label_set_text_fmt(ui.date, "%s, %d %s", DAYS[tm.tm_wday], tm.tm_mday, MONTHS[tm.tm_mon]);
 		int want_b = (tm.tm_hour >= NIGHT_FROM_HOUR || tm.tm_hour < NIGHT_TO_HOUR) ? BRIGHTNESS_NIGHT : BRIGHTNESS_DAY;
-		if (want_b != s_brightness) {
+		s_lit = want_b;
+		if (want_b != s_brightness && !s_dark) {
 			bsp_display_brightness_set(want_b);
 			s_brightness = want_b;
 			battery_set_brightness(want_b);
@@ -1822,7 +1876,8 @@ static void tick(lv_timer_t *t)
 }
 
 /* Touch reports panel (portrait) coordinates; LVGL turns them with the display rotation itself.
- * This wrapper only logs presses, which helps when checking taps remotely. */
+ * This wrapper logs presses, which helps when checking taps remotely, and lets a tap on the dark screen only
+ * switch the light on. */
 static lv_indev_read_cb_t s_touch_read;
 
 static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
@@ -1831,6 +1886,13 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
 	s_touch_read(indev, data);
 	if (data->state == LV_INDEV_STATE_PRESSED && last != LV_INDEV_STATE_PRESSED) {
 		ESP_LOGI(TAG, "touch at panel %d,%d", (int)data->point.x, (int)data->point.y);
+		if (s_dark) {
+			screen_dark(false, "touch");
+			/* This press must not hit anything. The panel is read on its interrupt, and LVGL polls it only during
+			 * a press it handles: poll here too, or the finger going up could be missed (LVGL stops it then). */
+			lv_indev_wait_release(indev);
+			lv_timer_resume(lv_indev_get_read_timer(indev));
+		}
 	}
 	last = data->state;
 }

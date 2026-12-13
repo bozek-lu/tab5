@@ -60,6 +60,10 @@
 #define NIGHT_FROM_HOUR   23
 #define NIGHT_TO_HOUR     7
 
+/* On battery the backlight goes off after this long without a touch; a tap brings it back (ui.c).
+ * The backlight takes about half of the battery: 189 mA at 80%, 98 mA with it off. */
+#define SCREEN_OFF_SECONDS 600
+
 /*
  * Screen rotation for gravity along each accelerometer axis (orient.c). Native panel is portrait;
  * if the picture ends up upside down in some position, swap the pair for that axis.

@@ -387,6 +387,7 @@ static esp_err_t status_json_get(httpd_req_t *req)
 	}
 	cJSON_AddStringToObject(j, "sd", sd);
 	cJSON_AddBoolToObject(j, "camera_live", camera_live());
+	cJSON_AddBoolToObject(j, "screen_off", ui_screen_dark());
 	cJSON_AddNumberToObject(j, "cpu_mhz", power_cpu_mhz());
 	cJSON_AddStringToObject(j, "wifi_power_save", power_wifi_ps());
 	cJSON_AddBoolToObject(j, "camera_blocked", camera_blocked());

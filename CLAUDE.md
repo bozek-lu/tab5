@@ -43,8 +43,11 @@ since a broken push reaches the device (a build that cannot get online rolls bac
 - `events.c`: numbered events (NVS seq, SD `/sdcard/tab5/events.jsonl`, last 64 in PSRAM) for `GET /events.json`;
   homepi turns them into Telegram alerts and `notifications.json` (Alerts pill, `SRC_ALERTS`)
 - `remote.c` `POST /update`: installs the `firmware-latest` GitHub release (`FIRMWARE_URL`) with esp_https_ota
-- `power.c`: Wi-Fi max power save, off while the camera or talk is in use. Keep the processor at 360 MHz: at 180 the display
-  underruns ("can't fetch data from external memory fast enough" on serial) and the panel goes to one colour
+- `power.c`: Wi-Fi max power save, off while the camera or talk is in use. Processor at 360 MHz while the screen is
+  lit: at 180 the display underruns ("can't fetch data from external memory fast enough" on serial) and the panel goes to one
+  colour. With the backlight off it runs at 180; go back to 360 before switching the light on (`screen_dark()` in ui.c)
+- Screen off (ui.c `screen_off_update()`): on battery the backlight goes off after `SCREEN_OFF_SECONDS` without a touch, never
+  while the camera is watched (the red warning must be seen), during talk or practice. The tap that wakes it presses nothing
 - `talk.c`: walkie-talkie with a browser through homepi (TCP :8099 to raspberry-projects `server/tab5/talk.py`, opened on
   `POST /talk/connect` or when Talk is pressed). Half duplex, ES8388 out / ES7210 in at 16 kHz. `talk_press()` is the only thing
   that opens the microphones and only `real_touch()` in ui.c may call it: keep it that way

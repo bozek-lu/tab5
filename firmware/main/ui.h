@@ -27,4 +27,6 @@ void ui_scroll_by(int dy);
 lv_obj_t *ui_shown_object(void);
 void ui_force_rotation(int deg); /* -1: follow the motion sensor */
 int ui_rotation_deg(void);
+/* The backlight is off to save the battery (see SCREEN_OFF_SECONDS); any task */
+bool ui_screen_dark(void);
 bool ui_rotation_forced(void);
