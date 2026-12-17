@@ -227,12 +227,18 @@ static void battery_task(void *arg)
 		if (ina_read(0x02, &raw_v) == ESP_OK && ina_read(0x01, &raw_shunt) == ESP_OK) {
 			float volts = (uint16_t)raw_v * 0.00125f;
 			float ma = raw_shunt * 0.0000025f / SHUNT_OHMS * 1000.0f * CHARGE_SIGN;
+			/* Start counting at the first reading that shows a pack, not only at boot: an empty pack (or none)
+			 * reads low then, and used to stay "No battery" until a restart even after charging */
+			bool start = s_mah < 0 && volts >= 5.0f;
+			if (start) {
+				first = true; /* averages start over too, without the readings from before the pack */
+			}
 			/* smooth over about a minute (one reading every 2 s) */
 			v_avg = first ? volts : v_avg * 0.9f + volts * 0.1f;
 			ma_avg = first ? ma : ma_avg * 0.97f + ma * 0.03f;
 			ma_long = first ? -ma : ma_long * 0.995f + -ma * 0.005f; /* ~7 min, for the time left */
 			int64_t now_us = esp_timer_get_time();
-			if (first && volts >= 5.0f) {
+			if (start) {
 				soc_start(volts, ma);
 			} else if (s_mah >= 0) {
 				float hours = (now_us - last_us) / 3.6e9f;
