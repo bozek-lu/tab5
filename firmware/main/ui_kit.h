@@ -5,18 +5,19 @@
 
 #include "lvgl.h"
 
-/* Colours from the design mockup */
-#define C_BG     lv_color_hex(0x0f1218)
-#define C_PANEL  lv_color_hex(0x171b23)
-#define C_PANEL2 lv_color_hex(0x1e2430)
-#define C_LINE   lv_color_hex(0x2a3140)
-#define C_TEXT   lv_color_hex(0xe8ecf3)
-#define C_MUTED  lv_color_hex(0x8b94a7)
-#define C_ACCENT lv_color_hex(0x4cc2ff)
-#define C_OK     lv_color_hex(0x4fd18b)
-#define C_WARN   lv_color_hex(0xffc24c)
-#define C_BAD    lv_color_hex(0xff5d6c)
-#define C_PURPLE lv_color_hex(0xb48cff)
+/* "Graphite": warm dark greys with an amber accent */
+#define C_BG        lv_color_hex(0x151412)
+#define C_PANEL     lv_color_hex(0x211f1c)
+#define C_PANEL2    lv_color_hex(0x2b2824)
+#define C_LINE      lv_color_hex(0x3a3631)
+#define C_TEXT      lv_color_hex(0xf3ede4)
+#define C_MUTED     lv_color_hex(0xa39a8c)
+#define C_ACCENT    lv_color_hex(0xf2a93b)
+#define C_ON_ACCENT lv_color_hex(0x2b1c06) /* text on an accent fill */
+#define C_OK        lv_color_hex(0x8fd07f)
+#define C_WARN      lv_color_hex(0xff8a4c)
+#define C_BAD       lv_color_hex(0xff6b5e)
+#define C_PURPLE    lv_color_hex(0xc39bff)
 
 #define HEADER_H 64
 #define MARGIN   20

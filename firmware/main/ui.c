@@ -68,17 +68,14 @@ static int s_lit = -1;        /* what it is when on: by day or at night */
 
 /* Widgets of the current layout (rebuilt when the screen turns) */
 static struct {
-	lv_obj_t *containers_dot, *containers, *updated, *wifi_dot, *wifi, *pi_dot, *pi, *batt_dot, *batt, *cam_dot, *cam, *pills;
-	int pills_y;
+	lv_obj_t *containers_dot, *containers, *updated, *wifi_dot, *wifi, *pi_dot, *pi, *batt_dot, *batt, *cam_dot, *cam;
 	lv_obj_t *clock, *date;
-	lv_obj_t *weather_icon, *weather_temp, *weather_sub, *rain, *rain_hours, *wind, *sun, *hours;
+	lv_obj_t *weather_icon, *weather_temp, *weather_sub, *hours;
 	lv_obj_t *uptime, *cpu_bar, *cpu, *mem_bar, *mem, *temp_bar, *temp, *disk, *power;
-	lv_obj_t *meals_title, *meals_kcal, *meal_dot[3], *meal_line[3], *meal_state[3], *meal_name[3];
-	lv_obj_t *budget_title, *fin_updated, *month_out, *top_month, *last_month, *balance;
+	lv_obj_t *budget_title, *fin_updated, *month_out, *spend_bar, *spend_pct, *top_month, *last_month, *balance;
 	lv_obj_t *song_count, *song_title[TILE_SONGS], *song_meta[TILE_SONGS];
-	lv_obj_t *claude, *pandora, *lotto, *receipts, *devices, *alerts, *alerts_dot, *talk, *talk_dot;
-	lv_obj_t *diet_card;
-	int diet_x, diet_y, diet_w;
+	lv_obj_t *lotto_when, *lotto_prize, *lotto_euro, *lotto_last;
+	lv_obj_t *claude, *pandora, *receipts, *devices, *alerts, *alerts_dot, *talk, *talk_dot, *meals, *meals_dot;
 	bool landscape;
 } ui;
 
@@ -352,36 +349,17 @@ static void build_header(int W)
 	}
 }
 
+/* Clock, date and the weather in short: tap for the forecast (the Tab5's own details are on the header pills) */
 static void build_clock(lv_obj_t *p, int x, int y, int w, int h)
 {
-	lv_obj_t *t = tile(p, x, y, w, h, DET_DEVICE);
-	ui.clock = text(t, font_clock, C_TEXT, 14, -4, "--:--");
-	ui.date = text(t, font_22, C_MUTED, 22, h - 56, "waiting for the time…");
-}
-
-static void build_weather(lv_obj_t *p, int x, int y, int w, int h)
-{
 	lv_obj_t *t = tile(p, x, y, w, h, DET_WEATHER);
-	ui.weather_icon = text(t, font_symbols, C_TEXT, 20, 16, "");
-	ui.weather_temp = text(t, font_34, C_TEXT, 92, 16, "–");
-	ui.weather_sub = text_clip(t, font_15, C_MUTED, 94, 60, w - 114, "");
-	const char *caps[] = {"Rain", "Rain hours", "Wind", "Sun"};
-	lv_obj_t **vals[] = {&ui.rain, &ui.rain_hours, &ui.wind, &ui.sun};
-	bool wide = w >= 600;
-	int cw = wide ? (w - 40) / 4 : (w - 40) / 2;
-	for (int i = 0; i < 4; i++) {
-		int cx = 20 + (wide ? i : i % 2) * cw;
-		int cy = wide ? 104 : 104 + (i / 2) * 62;
-		text(t, font_15, C_MUTED, cx, cy, caps[i]);
-		*vals[i] = text_clip(t, font_20, C_TEXT, cx, cy + 22, cw - 10, "–");
-	}
-	int hy = wide ? 162 : 236;
-	text(t, font_15, C_MUTED, 20, hy, "Next hours");
-	ui.hours = text_clip(t, font_17, C_TEXT, 20, hy + 22, w - 40, "–");
-	if (wide) {
-		lv_obj_set_pos(ui.hours, 120, hy - 1);
-		lv_obj_set_width(ui.hours, w - 140);
-	}
+	ui.clock = text(t, font_clock, C_TEXT, 14, -4, "--:--");
+	ui.date = text(t, font_22, C_MUTED, 22, 150, "waiting for the time…");
+	int wy = h - 124;
+	ui.weather_icon = text(t, font_symbols, C_ACCENT, 20, wy, "");
+	ui.weather_temp = text(t, font_34, C_ACCENT, 92, wy, "–");
+	ui.weather_sub = text_clip(t, font_15, C_MUTED, 22, wy + 52, w - 44, "");
+	ui.hours = text_clip(t, font_15, C_TEXT, 22, wy + 78, w - 44, "");
 }
 
 static void build_pi(lv_obj_t *p, int x, int y, int w, int h)
@@ -393,29 +371,16 @@ static void build_pi(lv_obj_t *p, int x, int y, int w, int h)
 	lv_obj_t **bars[] = {&ui.cpu_bar, &ui.mem_bar, &ui.temp_bar};
 	lv_obj_t **vals[] = {&ui.cpu, &ui.mem, &ui.temp};
 	for (int i = 0; i < 3; i++) {
-		int ry = 58 + i * 34;
+		int ry = 54 + i * 32;
 		text(t, font_17, C_TEXT, 20, ry, names[i]);
 		*bars[i] = bar(t, 110, ry + 6, w - 110 - 90);
 		*vals[i] = text_right(t, font_17, C_TEXT, 20, ry, "–");
 	}
-	int bw = (w - 50) / 2;
-	ui.disk = stat_box(t, 20, h - 80, bw, "Free space", NULL);
-	ui.power = stat_box(t, 30 + bw, h - 80, bw, "Power", NULL);
-}
-
-/* Meals tile: the day still to eat (today, or the next catering day once today is done) */
-static void build_meals(lv_obj_t *p, int x, int y, int w, int h)
-{
-	lv_obj_t *t = tile(p, x, y, w, h, DET_DIET);
-	ui.meals_title = tile_title(t, "MEALS");
-	ui.meals_kcal = text_right(t, font_14, C_MUTED, 20, 22, "");
-	for (int i = 0; i < 3; i++) {
-		lv_obj_t *b = box(t, 20, 52 + i * 72, w - 40, 64, C_PANEL2, 10);
-		ui.meal_dot[i] = box(b, 14, 14, 10, 10, C_MUTED, LV_RADIUS_CIRCLE);
-		ui.meal_line[i] = text_clip(b, font_15, C_MUTED, 32, 8, w - 150, "");
-		ui.meal_state[i] = text_right(b, font_15, C_MUTED, 14, 8, "");
-		ui.meal_name[i] = text_clip(b, font_17, C_TEXT, 32, 32, w - 86, "");
-	}
+	int by = h - 44;
+	text(t, font_15, C_MUTED, 20, by + 2, "Free");
+	ui.disk = text(t, font_17, C_TEXT, 64, by, "–");
+	text(t, font_15, C_MUTED, w / 2 + 10, by + 2, "Power");
+	ui.power = text(t, font_17, C_TEXT, w / 2 + 66, by, "–");
 }
 
 static void balance_clicked(lv_event_t *e)
@@ -431,7 +396,9 @@ static void build_budget(lv_obj_t *p, int x, int y, int w, int h)
 	ui.fin_updated = text_right(t, font_14, C_MUTED, 20, 22, "");
 	text(t, font_17, C_MUTED, 20, 54, "Spent this month");
 	ui.month_out = text(t, font_44, C_TEXT, 20, 76, "–");
-	ui.top_month = text_clip(t, font_15, C_MUTED, 20, 134, w - 40, "");
+	ui.spend_bar = bar(t, 20, 138, w - 40);
+	ui.spend_pct = text_clip(t, font_15, C_MUTED, 20, 152, w - 40, "");
+	ui.top_month = text_clip(t, font_15, C_MUTED, 20, 176, w - 40, "");
 	int bw = (w - 50) / 2;
 	ui.last_month = stat_box(t, 20, h - 80, bw, "Last month", NULL);
 	lv_obj_t *bal_box;
@@ -457,9 +424,45 @@ static void build_piano(lv_obj_t *p, int x, int y, int w, int h)
 		ui.song_title[i] = text_clip(b, font_17, C_TEXT, 14, 7, w - 68, "");
 		ui.song_meta[i] = text_clip(b, font_14, C_MUTED, 14, 31, w - 68, "");
 	}
+	/* the one filled button on the dashboard */
 	lv_obj_t *go = button(t, font_20, "Practice", practice_clicked);
-	lv_obj_set_pos(go, 20, 52 + TILE_SONGS * 64);
+	lv_obj_set_pos(go, 20, h - 76);
 	lv_obj_set_size(go, w - 40, 56);
+	lv_obj_set_style_bg_color(go, C_ACCENT, 0);
+	lv_obj_set_style_bg_color(go, lv_color_darken(C_ACCENT, LV_OPA_20), LV_STATE_PRESSED);
+	lv_obj_set_style_border_width(go, 0, 0);
+	lv_obj_set_style_text_color(lv_obj_get_child(go, 0), C_ON_ACCENT, 0);
+}
+
+static void build_lotto(lv_obj_t *p, int x, int y, int w, int h)
+{
+	lv_obj_t *t = tile(p, x, y, w, h, DET_LOTTO);
+	tile_title(t, "LOTTO");
+	ui.lotto_prize = text_clip(t, font_34, C_ACCENT, 20, 50, w - 40, "–");
+	ui.lotto_when = text_clip(t, font_17, C_TEXT, 20, 98, w - 40, "");
+	ui.lotto_euro = text_clip(t, font_15, C_MUTED, 20, h - 74, w - 40, "");
+	ui.lotto_last = text_clip(t, font_15, C_MUTED, 20, h - 48, w - 40, "");
+}
+
+/* A line inside a tile that opens its own details. Returns the label. */
+static lv_obj_t *tile_line(lv_obj_t *t, int x, int y, int w, int h, detail_t detail)
+{
+	lv_obj_t *b = box(t, x, y, w, h, C_PANEL2, 10);
+	lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+	lv_obj_set_style_bg_color(b, C_LINE, LV_STATE_PRESSED);
+	lv_obj_add_event_cb(b, tile_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)detail);
+	return text_clip(b, font_17, C_TEXT, 14, (h - lv_font_get_line_height(font_17)) / 2, w - 28, "…");
+}
+
+/* Devices, Pandora and receipts: one line each, each with its own details */
+static void build_home(lv_obj_t *p, int x, int y, int w, int h)
+{
+	lv_obj_t *t = tile(p, x, y, w, h, DET_DEVICES);
+	tile_title(t, "HOME");
+	int lh = (h - 52 - 16 - 2 * 8) / 3;
+	ui.devices = tile_line(t, 20, 52, w - 40, lh, DET_DEVICES);
+	ui.pandora = tile_line(t, 20, 52 + (lh + 8), w - 40, lh, DET_PANDORA);
+	ui.receipts = tile_line(t, 20, 52 + 2 * (lh + 8), w - 40, lh, DET_RECEIPTS);
 }
 
 static lv_obj_t *build_pills(lv_obj_t *p, int x, int y, int w)
@@ -472,88 +475,13 @@ static lv_obj_t *build_pills(lv_obj_t *p, int x, int y, int w)
 	/* first, and only while Pandora has flagged something in the last day */
 	ui.alerts = pill(r, 46, &ui.alerts_dot, DET_ALERTS);
 	lv_obj_add_flag(lv_obj_get_parent(ui.alerts), LV_OBJ_FLAG_HIDDEN);
+	/* the next meal; the whole menu is in its details */
+	ui.meals = pill(r, 46, &ui.meals_dot, DET_DIET);
+	lv_label_set_text(ui.meals, "Meals");
 	ui.talk = pill(r, 46, &ui.talk_dot, DET_TALK);
 	lv_label_set_text(ui.talk, "Talk");
-	ui.pandora = pill(r, 46, NULL, DET_PANDORA);
-	ui.lotto = pill(r, 46, NULL, DET_LOTTO);
-	ui.receipts = pill(r, 46, NULL, DET_RECEIPTS);
-	ui.devices = pill(r, 46, NULL, DET_DEVICES);
 	ui.claude = pill(r, 46, NULL, DET_CLAUDE); /* lowest priority: last */
-	ui.pills = r;
-	ui.pills_y = y;
 	return r;
-}
-
-/* Diet tile: rebuilt on every refresh because the number of days/meals can change */
-static void fill_diet(void)
-{
-	lv_obj_t *t = ui.diet_card;
-	if (!t) {
-		return;
-	}
-	/* Rebuilding is costly (and stutters a scroll): skip when the menu has not changed */
-	static uint32_t last_hash;
-	static lv_obj_t *last_card;
-	const cJSON *dd = doc(SRC_DIET);
-	char *js = dd ? cJSON_PrintUnformatted(dd) : NULL;
-	uint32_t hash = 2166136261u;
-	for (const char *c = js ? js : ""; *c; c++) {
-		hash = (hash ^ (uint8_t)*c) * 16777619u;
-	}
-	cJSON_free(js);
-	if (t == last_card && hash == last_hash) {
-		return;
-	}
-	last_card = t;
-	last_hash = hash;
-	lv_obj_clean(t);
-	int w = ui.diet_w;
-	tile_title(t, "DIET");
-	const cJSON *d = doc(SRC_DIET);
-	if (!d) {
-		text_clip(t, font_17, C_MUTED, 20, 56, w - 40, "No menu yet (the Pi does not publish diet.json).");
-		lv_obj_set_height(t, 100);
-		return;
-	}
-	char buf[96];
-	snprintf(buf, sizeof buf, "catering until %s · updated %s", jstr(d, "end"), jstr(d, "updated"));
-	text_right(t, font_14, C_MUTED, 20, 22, buf);
-
-	const cJSON *days = cJSON_GetObjectItem(d, "days");
-	int n = cJSON_GetArraySize(days);
-	int cols = ui.landscape && n > 1 ? 2 : 1;
-	int bw = (w - 40 - (cols - 1) * GAP) / cols;
-	int block_h = 0, i = 0;
-	const cJSON *day;
-	cJSON_ArrayForEach(day, days)
-	{
-		int bx = 20 + (i % cols) * (bw + GAP);
-		int by = 58 + (i / cols) * (block_h + GAP);
-		day_title(day, buf, sizeof buf);
-		text(t, font_20, C_TEXT, bx, by, buf);
-		int my = by + 34;
-		const cJSON *m;
-		cJSON_ArrayForEach(m, cJSON_GetObjectItem(day, "meals"))
-		{
-			lv_obj_t *b = box(t, bx, my, bw, 92, C_PANEL2, 10);
-			const char *status = jstr(m, "status");
-			box(b, 14, 16, 10, 10, meal_color(status), LV_RADIUS_CIRCLE);
-			char line[80];
-			double kcal = jnum(m, "kcal", 0);
-			snprintf(line, sizeof line, kcal > 0 ? "%s · %s · %.0f kcal" : "%s · %s", jstr(m, "time"),
-			         jstr(m, "meal"), kcal);
-			text(b, font_15, C_MUTED, 32, 10, line);
-			text_right(b, font_15, meal_color(status), 14, 10, meal_status_text(status));
-			lv_obj_t *name = text(b, font_17, C_TEXT, 32, 34, *jstr(m, "name") ? jstr(m, "name") : "(dish unknown)");
-			lv_obj_set_size(name, bw - 46, 46);
-			lv_label_set_long_mode(name, LV_LABEL_LONG_MODE_DOTS);
-			my += 100;
-		}
-		block_h = my - by;
-		i++;
-	}
-	int rows = (n + cols - 1) / cols;
-	lv_obj_set_height(t, 58 + rows * block_h + (rows - 1) * GAP + 12);
 }
 
 /* ======================= camera warning and switch ======================= */
@@ -1076,7 +1004,7 @@ static void cam_button(lv_obj_t *parent, const char *text, bool primary, int cho
 	lv_obj_add_event_cb(b, cam_choice_cb, LV_EVENT_CLICKED, (void *)(intptr_t)choice);
 	lv_obj_t *l = lv_label_create(b);
 	lv_obj_set_style_text_font(l, font_22, 0);
-	lv_obj_set_style_text_color(l, primary ? lv_color_hex(0x0b1220) : C_TEXT, 0);
+	lv_obj_set_style_text_color(l, primary ? C_ON_ACCENT : C_TEXT, 0);
 	lv_label_set_text(l, text);
 }
 
@@ -1226,7 +1154,7 @@ static void talk_update(void)
 		set_dot(s_talk.dot, c);
 		lv_obj_set_style_bg_color(s_talk.button, t.mic ? C_BAD : t.incoming ? C_PANEL2 : C_ACCENT, 0);
 		lv_obj_set_style_text_color(s_talk.button_text,
-		                            t.mic ? lv_color_white() : t.incoming ? C_MUTED : lv_color_hex(0x0b1220), 0);
+		                            t.mic ? lv_color_white() : t.incoming ? C_MUTED : C_ON_ACCENT, 0);
 	}
 	set_if_changed(s_talk.button_text, t.mic ? "Talking… let go to finish" : t.incoming ? "Listening…" : "Hold to talk");
 	lv_bar_set_value(s_talk.level, t.mic ? t.level : 0, LV_ANIM_OFF);
@@ -1501,37 +1429,50 @@ static void build(void)
 	build_header(W);
 
 	lv_obj_t *c = s_content;
-	int x0 = MARGIN, y0 = 18, cw = W - 2 * MARGIN, pills_y;
+	/* Bento: a tall row (clock, budget, piano), a short row (Pi, home, Lotto), then the pills. Landscape fits
+	 * without scrolling; portrait stacks the same tiles two to a row. */
+	int x0 = MARGIN, y0 = 18, cw = W - 2 * MARGIN, tall = 320, low = 210, y;
 	if (ui.landscape) {
-		int col = (cw - 2 * GAP) / 3, x1 = x0 + col + GAP, x2 = x1 + col + GAP;
-		build_clock(c, x0, y0, col, 236);
-		build_weather(c, x0, y0 + 252, col, 300);
-		build_pi(c, x1, y0, col, 285);
-		build_meals(c, x2, y0, col, 285);
-		build_budget(c, x1, y0 + 301, col, 251);
-		build_piano(c, x2, y0 + 301, col, 251);
-		pills_y = y0 + 568;
+		int wide = (cw - 2 * GAP) * 13 / 33, col = (cw - 2 * GAP - wide) / 2;
+		int x1 = x0 + wide + GAP, x2 = x1 + col + GAP;
+		build_clock(c, x0, y0, wide, tall);
+		build_budget(c, x1, y0, col, tall);
+		build_piano(c, x2, y0, col, tall);
+		y = y0 + tall + GAP;
+		build_pi(c, x0, y, wide, low);
+		build_home(c, x1, y, col, low);
+		build_lotto(c, x2, y, col, low);
 	} else {
 		int col = (cw - GAP) / 2, x1 = x0 + col + GAP;
-		build_clock(c, x0, y0, cw, 236);
-		build_weather(c, x0, y0 + 252, cw, 220);
-		build_pi(c, x0, y0 + 488, col, 285);
-		build_meals(c, x1, y0 + 488, col, 285);
-		build_budget(c, x0, y0 + 789, col, 251);
-		build_piano(c, x1, y0 + 789, col, 251);
-		pills_y = y0 + 1056;
+		build_clock(c, x0, y0, cw, tall);
+		y = y0 + tall + GAP;
+		build_budget(c, x0, y, col, tall);
+		build_piano(c, x1, y, col, tall);
+		y += tall + GAP;
+		build_pi(c, x0, y, cw, low);
+		y += low + GAP;
+		build_home(c, x0, y, col, low);
+		build_lotto(c, x1, y, col, low);
 	}
-	lv_obj_t *pills = build_pills(c, x0, pills_y, cw);
-	lv_obj_update_layout(c);
-	int pills_h = lv_obj_get_height(pills);
-	ui.diet_x = x0;
-	ui.diet_y = pills_y + pills_h + GAP;
-	ui.diet_w = cw;
-	ui.diet_card = tile(c, x0, ui.diet_y, cw, 100, DET_DIET);
+	build_pills(c, x0, y + low + GAP, cw);
 	practice_rebuild(); /* covers the dashboard while it is open */
 }
 
 /* ======================= refresh ======================= */
+
+/* "5 715 zł" (any spaces) -> 5715; -1 without digits. Stops at a decimal comma or the currency. */
+static long whole_zloty(const char *s)
+{
+	long v = 0;
+	bool any = false;
+	for (; *s && *s != ',' && *s != '.' && !isalpha((unsigned char)*s); s++) {
+		if (isdigit((unsigned char)*s)) {
+			v = v * 10 + (*s - '0');
+			any = true;
+		}
+	}
+	return any ? v : -1;
+}
 
 static void refresh_tiles(void)
 {
@@ -1563,12 +1504,12 @@ static void refresh_tiles(void)
 			if (close) *close = '\0';
 		}
 		set(ui.weather_temp, buf);
-		snprintf(buf, sizeof buf, "%s%s%s", sky, *detail ? " · " : "", detail);
+		/* "pochmurno · 14:00: 2° · rain 22%" (weather_rain is "22%, 0.0 mm") */
+		char rain[24];
+		strlcpy(rain, jstr(s, "weather_rain"), sizeof rain);
+		rain[strcspn(rain, ",")] = '\0';
+		snprintf(buf, sizeof buf, "%s%s%s%s%s", sky, *detail ? " · " : "", detail, *rain ? " · rain " : "", rain);
 		set(ui.weather_sub, buf);
-		set(ui.rain, jstr(s, "weather_rain"));
-		set(ui.rain_hours, jstr(s, "weather_rain_hours"));
-		set(ui.wind, jstr(s, "weather_wind"));
-		set(ui.sun, jstr(s, "weather_sun"));
 
 		snprintf(buf, sizeof buf, "up %s", jstr(s, "uptime")); /* keep "2 weeks, 6 days" */
 		char *comma = strchr(buf, ',');
@@ -1624,6 +1565,14 @@ static void refresh_tiles(void)
 		}
 		set(ui.fin_updated, jstr(f, "updated"));
 		set(ui.month_out, jstr(f, "month_out"));
+		/* this month's spending against all of last month */
+		long out = whole_zloty(jstr(f, "month_out")), last = whole_zloty(jstr(f, "last_month_out"));
+		if (last > 0 && out >= 0) {
+			int pct = (int)(out * 100 / last);
+			lv_bar_set_value(ui.spend_bar, pct > 100 ? 100 : pct, LV_ANIM_OFF);
+			lv_obj_set_style_bg_color(ui.spend_bar, pct > 100 ? C_WARN : C_ACCENT, LV_PART_INDICATOR);
+			lv_label_set_text_fmt(ui.spend_pct, "%d%% of last month", pct);
+		}
 		set(ui.top_month, jstr(f, "top_month"));
 		set(ui.last_month, jstr(f, "last_month_out"));
 		if (s_show_balance) {
@@ -1633,12 +1582,26 @@ static void refresh_tiles(void)
 
 	const cJSON *l = doc(SRC_LOTTO);
 	if (l) {
+		/* "sob 22:00 · 8 mln zł (Plus 1 mln zł)": the prize big, then when and the Plus prize */
 		strlcpy(buf, jstr(l, "next_lotto"), sizeof buf);
-		char *paren = strstr(buf, " (");
-		if (paren) *paren = '\0';
+		char *prize = strstr(buf, " · "), *plus = strstr(buf, " (");
+		if (plus) {
+			*plus = '\0';
+			plus += 2;
+			plus[strcspn(plus, ")")] = '\0';
+		}
+		if (prize) {
+			*prize = '\0';
+			prize += strlen(" · ");
+		}
+		set(ui.lotto_prize, prize ? prize : buf);
 		char line[224];
-		snprintf(line, sizeof line, "Lotto · %s", buf);
-		set(ui.lotto, line);
+		snprintf(line, sizeof line, "%s%s%s", prize ? buf : "", prize && plus ? " · " : "", plus ? plus : "");
+		set(ui.lotto_when, line);
+		snprintf(line, sizeof line, "Eurojackpot %s", jstr(l, "next_euro"));
+		set(ui.lotto_euro, line);
+		snprintf(line, sizeof line, "Last draw %s", jstr(l, "last_draw"));
+		set(ui.lotto_last, line);
 	}
 	/* Alerts: notifications.json {"items":[{"when","level","text"}...]}, newest first, last 24 h */
 	const cJSON *al = doc(SRC_ALERTS);
@@ -1684,52 +1647,39 @@ static void refresh_tiles(void)
 	}
 	free(songs);
 
-	/* Meals tile: today until everything is eaten, then the next catering day */
-	const cJSON *d = doc(SRC_DIET), *show = NULL, *day;
+	/* Meals pill: the next meal still to eat, today or on the next catering day; the menu is in its details.
+	 * A meal before one marked as eaten was skipped or not marked: it is not "next" any more. */
+	const cJSON *d = doc(SRC_DIET), *day, *next = NULL, *next_day = NULL;
 	cJSON_ArrayForEach(day, cJSON_GetObjectItem(d, "days"))
 	{
-		const cJSON *m;
-		bool open = false;
-		cJSON_ArrayForEach(m, cJSON_GetObjectItem(day, "meals")) open |= strcmp(jstr(m, "status"), "done") != 0;
-		if (!show && open && cJSON_IsTrue(cJSON_GetObjectItem(day, "catering"))) {
-			show = day;
+		if (next || !cJSON_IsTrue(cJSON_GetObjectItem(day, "catering"))) {
+			continue;
 		}
+		const cJSON *m;
+		cJSON_ArrayForEach(m, cJSON_GetObjectItem(day, "meals"))
+		{
+			if (strcmp(jstr(m, "status"), "done") == 0) {
+				next = NULL;
+			} else if (!next) {
+				next = m;
+			}
+		}
+		next_day = next ? day : NULL;
 	}
 	if (!d) {
-		set(ui.meals_title, "MEALS");
-		lv_label_set_text(ui.meal_name[0], "No menu yet");
-	} else if (!show) {
-		set(ui.meals_title, "MEALS");
-		lv_label_set_text(ui.meal_name[0], "All eaten, no catering next");
+		set(ui.meals, "Meals · no menu");
+		set_dot(ui.meals_dot, C_MUTED);
+	} else if (!next) {
+		set(ui.meals, "Meals · all eaten");
+		set_dot(ui.meals_dot, C_OK);
 	} else {
-		bool today = cJSON_IsTrue(cJSON_GetObjectItem(show, "today"));
-		snprintf(buf, sizeof buf, "MEALS · %s", today ? "TODAY" : jstr(show, "date"));
-		set(ui.meals_title, buf);
-		snprintf(buf, sizeof buf, "%.0f kcal", jnum(show, "kcal", 0));
-		set(ui.meals_kcal, buf);
-		int i = 0;
-		const cJSON *m;
-		cJSON_ArrayForEach(m, cJSON_GetObjectItem(show, "meals"))
-		{
-			if (i >= 3) break;
-			const char *st = jstr(m, "status");
-			set_dot(ui.meal_dot[i], meal_color(st));
-			snprintf(buf, sizeof buf, "%s · %s · %.0f kcal", jstr(m, "time"), jstr(m, "meal"), jnum(m, "kcal", 0));
-			lv_label_set_text(ui.meal_line[i], buf);
-			lv_label_set_text(ui.meal_state[i], meal_status_text(st));
-			lv_obj_set_style_text_color(ui.meal_state[i], meal_color(st), 0);
-			lv_label_set_text(ui.meal_name[i], *jstr(m, "name") ? jstr(m, "name") : "(dish unknown)");
-			lv_obj_set_style_text_color(ui.meal_name[i], strcmp(st, "done") == 0 ? C_MUTED : C_TEXT, 0);
-			i++;
-		}
+		const char *st = jstr(next, "status");
+		bool today = cJSON_IsTrue(cJSON_GetObjectItem(next_day, "today"));
+		snprintf(buf, sizeof buf, "Meals · %s%s%s %s%s", today ? "" : jstr(next_day, "date"), today ? "" : " ",
+		         jstr(next, "time"), jstr(next, "meal"), strcmp(st, "due") == 0 ? " · now" : "");
+		set(ui.meals, buf);
+		set_dot(ui.meals_dot, meal_color(st));
 	}
-	/* The pills wrap onto more lines once their text arrives: keep the diet card below them */
-	if (ui.pills && ui.diet_card) {
-		lv_obj_update_layout(ui.pills);
-		ui.diet_y = ui.pills_y + lv_obj_get_height(ui.pills) + GAP;
-		lv_obj_set_y(ui.diet_card, ui.diet_y);
-	}
-	fill_diet();
 }
 
 /* ======================= clock, rotation, remote ======================= */

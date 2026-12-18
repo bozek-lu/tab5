@@ -23,7 +23,7 @@
 #define BACK_STEPS 8
 #define AWAY_US    (15LL * 60 * 1000000) /* back to the dashboard after this long without a note or a tap */
 
-#define C_RIGHT C_ACCENT
+#define C_RIGHT lv_color_hex(0x4cc2ff) /* blue, apart from the left hand's orange */
 #define C_LEFT  lv_color_hex(0xff9f43)
 
 typedef enum { KEY_UP, KEY_DOWN, KEY_RIGHT, KEY_LEFT, KEY_OK, KEY_WRONG } key_look_t;
