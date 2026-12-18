@@ -156,6 +156,7 @@ changes. It runs a small web server on port 80 (LAN only):
 | `POST /sd/format` | format an unreadable SD card as FAT32 on the next boot (`X-Token`) |
 | `POST /scroll?y=` | scroll the dashboard to a position; `?dy=` scrolls by that much (the open details panel, else the dashboard) |
 | `POST /rotate?deg=` | `0`, `90`, `180`, `270` or `auto` |
+| `POST /view?name=` | dashboard view: `bento`, `board` or `words` (the same as the switch on the screen) |
 | `GET /sd/...` | files on the microSD card (FAT32; exFAT is not supported); a folder lists `name<TAB>size` |
 | `GET /camera.jpg` | one 1600×1200 photo from the front camera (`?q=` quality, default 92; 403 while locked) |
 | `GET /camera.mjpg` | live camera, MJPEG at about 5–6 fps (`?q=` quality); one viewer at a time |

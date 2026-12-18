@@ -5,19 +5,25 @@
 
 #include "lvgl.h"
 
-/* "Graphite": warm dark greys with an amber accent */
-#define C_BG        lv_color_hex(0x151412)
-#define C_PANEL     lv_color_hex(0x211f1c)
-#define C_PANEL2    lv_color_hex(0x2b2824)
-#define C_LINE      lv_color_hex(0x3a3631)
-#define C_TEXT      lv_color_hex(0xf3ede4)
-#define C_MUTED     lv_color_hex(0xa39a8c)
-#define C_ACCENT    lv_color_hex(0xf2a93b)
-#define C_ON_ACCENT lv_color_hex(0x2b1c06) /* text on an accent fill */
-#define C_OK        lv_color_hex(0x8fd07f)
-#define C_WARN      lv_color_hex(0xff8a4c)
-#define C_BAD       lv_color_hex(0xff6b5e)
-#define C_PURPLE    lv_color_hex(0xc39bff)
+/* The colour scheme in use, chosen in Settings (Graphite, Midnight or Paper; ui.c). Screens read it when they
+ * are built, so a change rebuilds them. */
+typedef struct {
+	lv_color_t bg, panel, panel2, line, text, muted, accent, on_accent, ok, warn, bad, purple;
+} palette_t;
+extern palette_t g_pal;
+
+#define C_BG        (g_pal.bg)
+#define C_PANEL     (g_pal.panel)
+#define C_PANEL2    (g_pal.panel2)
+#define C_LINE      (g_pal.line)
+#define C_TEXT      (g_pal.text)
+#define C_MUTED     (g_pal.muted)
+#define C_ACCENT    (g_pal.accent)
+#define C_ON_ACCENT (g_pal.on_accent) /* text on an accent fill */
+#define C_OK        (g_pal.ok)
+#define C_WARN      (g_pal.warn)
+#define C_BAD       (g_pal.bad)
+#define C_PURPLE    (g_pal.purple)
 
 #define HEADER_H 64
 #define MARGIN   20

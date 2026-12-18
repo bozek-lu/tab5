@@ -55,6 +55,7 @@
 #endif
 
 /* Screen brightness by day and at night (percent) */
+/* Brightness, night hours and screen off below are the defaults: Settings on the Tab5 changes them (kept in NVS) */
 #define BRIGHTNESS_DAY    80
 #define BRIGHTNESS_NIGHT  15
 #define NIGHT_FROM_HOUR   23

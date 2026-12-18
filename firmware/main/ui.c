@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 
 #include "bsp/m5stack_tab5.h"
@@ -17,6 +18,7 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
+#include "nvs.h"
 #include "battery.h"
 #include "power.h"
 #include "talk.h"
@@ -52,7 +54,17 @@ typedef enum {
 	DET_CAMERA,
 	DET_ALERTS,
 	DET_TALK,
+	DET_SETTINGS,
 } detail_t;
+
+/* Three dashboards over the same data, switched with the pills at the bottom, in Settings or with POST /view */
+typedef enum { VIEW_BENTO, VIEW_BOARD, VIEW_WORDS, VIEW_COUNT } view_t;
+static const char *const VIEW_NAME[VIEW_COUNT] = {"Bento", "Board", "Words"};
+static view_t s_view = VIEW_BENTO;
+static volatile int s_view_req = -1; /* from POST /view, applied by tick() */
+static void view_clicked(lv_event_t *e);
+static void set_view(view_t v);
+static void rebuild(void);
 
 static lv_display_t *s_disp;
 static homepi_docs_t *s_docs;
@@ -323,8 +335,19 @@ static void build_header(int W)
 	lv_obj_set_style_border_side(hdr, LV_BORDER_SIDE_BOTTOM, 0);
 	lv_obj_t *left = row(hdr, 14);
 	lv_obj_align(left, LV_ALIGN_LEFT_MID, MARGIN, 0);
+	/* Settings: the gear and "homepi" (only the gear in portrait, where the header is narrow) */
+	lv_obj_t *st = row(left, 8);
+	lv_obj_set_height(st, 44);
+	lv_obj_set_style_pad_hor(st, 10, 0);
+	lv_obj_set_style_radius(st, 22, 0);
+	lv_obj_set_style_bg_color(st, C_PANEL2, LV_STATE_PRESSED);
+	lv_obj_set_style_bg_opa(st, LV_OPA_COVER, LV_STATE_PRESSED);
+	lv_obj_add_flag(st, LV_OBJ_FLAG_CLICKABLE);
+	lv_obj_add_event_cb(st, tile_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)DET_SETTINGS);
+	lv_obj_set_ext_click_area(st, 12);
+	text(st, font_gear, C_MUTED, 0, 0, "⚙");
 	if (!s_compact_header) {
-		text(left, font_22, C_TEXT, 0, 0, "homepi");
+		text(st, font_22, C_TEXT, 0, 0, "homepi");
 	}
 	ui.containers = pill(left, 40, &ui.containers_dot, DET_PI);
 	ui.updated = text(left, font_15, C_MUTED, 0, 0, "");
@@ -472,7 +495,21 @@ static lv_obj_t *build_pills(lv_obj_t *p, int x, int y, int w)
 	lv_obj_set_width(r, w);
 	lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW_WRAP);
 	lv_obj_set_style_pad_row(r, 12, 0);
-	/* first, and only while Pandora has flagged something in the last day */
+	/* the view switch first, so it is always on the first line; kept together */
+	lv_obj_t *sw = row(r, 6);
+	for (int v = 0; v < VIEW_COUNT; v++) {
+		lv_obj_t *l = pill(sw, 46, NULL, DET_NONE);
+		lv_obj_t *p = lv_obj_get_parent(l);
+		lv_label_set_text(l, VIEW_NAME[v]);
+		lv_obj_add_flag(p, LV_OBJ_FLAG_CLICKABLE);
+		lv_obj_add_event_cb(p, view_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)v);
+		if (v == (int)s_view) {
+			lv_obj_set_style_bg_color(p, C_ACCENT, 0);
+			lv_obj_set_style_border_color(p, C_ACCENT, 0);
+			lv_obj_set_style_text_color(l, C_ON_ACCENT, 0);
+		}
+	}
+	/* only while Pandora has flagged something in the last day */
 	ui.alerts = pill(r, 46, &ui.alerts_dot, DET_ALERTS);
 	lv_obj_add_flag(lv_obj_get_parent(ui.alerts), LV_OBJ_FLAG_HIDDEN);
 	/* the next meal; the whole menu is in its details */
@@ -480,6 +517,12 @@ static lv_obj_t *build_pills(lv_obj_t *p, int x, int y, int w)
 	lv_label_set_text(ui.meals, "Meals");
 	ui.talk = pill(r, 46, &ui.talk_dot, DET_TALK);
 	lv_label_set_text(ui.talk, "Talk");
+	if (s_view != VIEW_BENTO) { /* Bento has it on the piano tile */
+		lv_obj_t *pr = pill(r, 46, NULL, DET_NONE);
+		lv_label_set_text(pr, "Practice");
+		lv_obj_add_flag(lv_obj_get_parent(pr), LV_OBJ_FLAG_CLICKABLE);
+		lv_obj_add_event_cb(lv_obj_get_parent(pr), practice_clicked, LV_EVENT_CLICKED, NULL);
+	}
 	ui.claude = pill(r, 46, NULL, DET_CLAUDE); /* lowest priority: last */
 	return r;
 }
@@ -1323,11 +1366,210 @@ static void detail_sources(void)
 	d_text(buf, C_MUTED);
 }
 
+/* ======================= settings ======================= */
+/* Opened from "homepi" in the header (the gear in portrait). Kept in NVS; only the touch screen changes them. */
+
+typedef enum { THEME_GRAPHITE, THEME_MIDNIGHT, THEME_PAPER, THEME_COUNT } theme_t;
+/* bg, panel, panel2, line, text, muted, accent, on_accent, ok, warn, bad, purple */
+static const uint32_t THEME_HEX[THEME_COUNT][12] = {
+	[THEME_GRAPHITE] = {0x151412, 0x211f1c, 0x2b2824, 0x3a3631, 0xf3ede4, 0xa39a8c, 0xf2a93b, 0x2b1c06, 0x8fd07f,
+	                    0xff8a4c, 0xff6b5e, 0xc39bff},
+	[THEME_MIDNIGHT] = {0x0e1420, 0x162033, 0x1d2940, 0x2a3a5a, 0xe8eefc, 0x8a9bbd, 0x5cb8ff, 0x06223a, 0x4fd18b,
+	                    0xffc24c, 0xff5d6c, 0xb48cff},
+	[THEME_PAPER] = {0xf4efe6, 0xfbf8f2, 0xece5d8, 0xd9cfbf, 0x1f1b16, 0x6b6257, 0xc2410c, 0xffffff, 0x2f7d32,
+	                 0xb45309, 0xc62828, 0x7c4dbd},
+};
+palette_t g_pal;
+
+static void theme_apply(int t)
+{
+	const uint32_t *h = THEME_HEX[t >= 0 && t < THEME_COUNT ? t : THEME_GRAPHITE];
+	g_pal = (palette_t){
+		.bg = lv_color_hex(h[0]),     .panel = lv_color_hex(h[1]),     .panel2 = lv_color_hex(h[2]),
+		.line = lv_color_hex(h[3]),   .text = lv_color_hex(h[4]),      .muted = lv_color_hex(h[5]),
+		.accent = lv_color_hex(h[6]), .on_accent = lv_color_hex(h[7]), .ok = lv_color_hex(h[8]),
+		.warn = lv_color_hex(h[9]),   .bad = lv_color_hex(h[10]),      .purple = lv_color_hex(h[11]),
+	};
+}
+
+#define SETTINGS_VERSION 1
+static struct {
+	uint8_t version, view, theme, day, night, from, to, off_min; /* off_min 0: never */
+	int16_t rot;                                                /* -1: turn with the Tab5 */
+} s_set = {SETTINGS_VERSION, VIEW_BENTO, THEME_GRAPHITE, BRIGHTNESS_DAY, BRIGHTNESS_NIGHT,
+           NIGHT_FROM_HOUR,  NIGHT_TO_HOUR, SCREEN_OFF_SECONDS / 60, -1};
+
+static void settings_load(void)
+{
+	nvs_handle_t h;
+	if (nvs_open("ui", NVS_READONLY, &h) != ESP_OK) {
+		return;
+	}
+	typeof(s_set) got;
+	size_t size = sizeof got;
+	uint8_t view;
+	if (nvs_get_blob(h, "set", &got, &size) == ESP_OK && size == sizeof got && got.version == SETTINGS_VERSION) {
+		s_set = got;
+	} else if (nvs_get_u8(h, "view", &view) == ESP_OK) { /* before Settings there was only the view */
+		s_set.view = view;
+	}
+	nvs_close(h);
+	if (s_set.view >= VIEW_COUNT) {
+		s_set.view = VIEW_BENTO;
+	}
+}
+
+static void settings_save(void)
+{
+	nvs_handle_t h;
+	if (nvs_open("ui", NVS_READWRITE, &h) == ESP_OK) {
+		nvs_set_blob(h, "set", &s_set, sizeof s_set);
+		nvs_commit(h);
+		nvs_close(h);
+	}
+}
+
+static bool is_night(int hour)
+{
+	return s_set.from > s_set.to ? hour >= s_set.from || hour < s_set.to : hour >= s_set.from && hour < s_set.to;
+}
+
+typedef struct {
+	const char *label;
+	int value;
+} opt_t;
+
+enum { SET_VIEW, SET_THEME, SET_ROT, SET_DAY, SET_NIGHT, SET_FROM, SET_TO, SET_OFF, SET_TALK, SET_N };
+static const opt_t OPT_VIEW[] = {{"Bento", VIEW_BENTO}, {"Board", VIEW_BOARD}, {"Words", VIEW_WORDS}};
+static const opt_t OPT_THEME[] = {{"Graphite", THEME_GRAPHITE}, {"Midnight", THEME_MIDNIGHT}, {"Paper", THEME_PAPER}};
+static const opt_t OPT_ROT[] = {{"With the Tab5", -1}, {"Stay as now", 1}};
+static const opt_t OPT_DAY[] = {{"50%", 50}, {"65%", 65}, {"80%", 80}, {"100%", 100}};
+static const opt_t OPT_NIGHT[] = {{"5%", 5}, {"15%", 15}, {"30%", 30}, {"50%", 50}};
+static const opt_t OPT_FROM[] = {{"21:00", 21}, {"22:00", 22}, {"23:00", 23}, {"0:00", 0}};
+static const opt_t OPT_TO[] = {{"6:00", 6}, {"7:00", 7}, {"8:00", 8}};
+static const opt_t OPT_OFF[] = {{"2 min", 2}, {"10 min", 10}, {"30 min", 30}, {"Never", 0}};
+static const opt_t OPT_TALK[] = {{"On", 0}, {"Do not disturb", 1}};
+static const struct {
+	const char *label;
+	const opt_t *opt;
+	int n;
+} SETTING[SET_N] = {
+#define OPTS(a) a, sizeof a / sizeof a[0]
+	[SET_VIEW] = {"View", OPTS(OPT_VIEW)},
+	[SET_THEME] = {"Colours", OPTS(OPT_THEME)},
+	[SET_ROT] = {"Screen turns", OPTS(OPT_ROT)},
+	[SET_DAY] = {"Brightness by day", OPTS(OPT_DAY)},
+	[SET_NIGHT] = {"Brightness at night", OPTS(OPT_NIGHT)},
+	[SET_FROM] = {"Night from", OPTS(OPT_FROM)},
+	[SET_TO] = {"Night until", OPTS(OPT_TO)},
+	[SET_OFF] = {"Screen off on battery", OPTS(OPT_OFF)},
+	[SET_TALK] = {"Talk", OPTS(OPT_TALK)},
+#undef OPTS
+};
+
+static int setting_value(int id)
+{
+	switch (id) {
+	case SET_VIEW: return s_view;
+	case SET_THEME: return s_set.theme;
+	case SET_ROT: return s_set.rot < 0 ? -1 : 1;
+	case SET_DAY: return s_set.day;
+	case SET_NIGHT: return s_set.night;
+	case SET_FROM: return s_set.from;
+	case SET_TO: return s_set.to;
+	case SET_OFF: return s_set.off_min;
+	case SET_TALK: return talk_info().off ? 1 : 0;
+	default: return -2;
+	}
+}
+
+static void setting_async(void *arg)
+{
+	int id = (intptr_t)arg / 16, value = SETTING[id].opt[(intptr_t)arg % 16].value;
+	int y = s_body && s_detail == DET_SETTINGS ? lv_obj_get_scroll_y(s_body) : 0;
+	bool rebuilt = false;
+	switch (id) {
+	case SET_VIEW: rebuilt = value != (int)s_view; set_view((view_t)value); break;
+	case SET_THEME:
+		if (value != s_set.theme) {
+			s_set.theme = value;
+			theme_apply(value);
+			rebuilt = true;
+		}
+		break;
+	case SET_ROT:
+		s_set.rot = value < 0 ? -1 : s_rot;
+		s_forced = s_set.rot;
+		break;
+	case SET_DAY: s_set.day = value; break;
+	case SET_NIGHT: s_set.night = value; break;
+	case SET_FROM: s_set.from = value; break;
+	case SET_TO: s_set.to = value; break;
+	case SET_OFF: s_set.off_min = value; break;
+	case SET_TALK: talk_set_off(value); break;
+	}
+	settings_save();
+	ESP_LOGI(TAG, "setting: %s = %s", SETTING[id].label, SETTING[id].opt[(intptr_t)arg % 16].label);
+	if (rebuilt) {
+		rebuild(); /* new colours or view; reopens this panel */
+	} else {
+		open_detail(DET_SETTINGS); /* shows the new choice */
+	}
+	if (s_body && s_detail == DET_SETTINGS) {
+		lv_obj_scroll_to_y(s_body, y, LV_ANIM_OFF);
+	}
+}
+
+/* The pressed choice is deleted when the panel is drawn again: apply it after this event */
+static void setting_clicked(lv_event_t *e)
+{
+	if (real_touch(e)) {
+		lv_async_call(setting_async, lv_event_get_user_data(e));
+	}
+}
+
+static void detail_settings(void)
+{
+	for (int id = 0; id < SET_N; id++) {
+		lv_obj_t *r = lv_obj_create(s_body);
+		lv_obj_remove_style_all(r);
+		lv_obj_set_size(r, lv_pct(100), LV_SIZE_CONTENT);
+		lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW_WRAP);
+		lv_obj_set_flex_align(r, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+		lv_obj_set_style_pad_ver(r, 8, 0);
+		lv_obj_set_style_pad_row(r, 8, 0);
+		lv_obj_set_style_border_color(r, C_LINE, 0);
+		lv_obj_set_style_border_width(r, 1, 0);
+		lv_obj_set_style_border_side(r, LV_BORDER_SIDE_BOTTOM, 0);
+		passive(r);
+		text(r, font_17, C_TEXT, 0, 0, SETTING[id].label);
+		lv_obj_t *seg = row(r, 6);
+		int cur = setting_value(id);
+		for (int i = 0; i < SETTING[id].n; i++) {
+			lv_obj_t *l = pill(seg, 44, NULL, DET_NONE);
+			lv_obj_t *b = lv_obj_get_parent(l);
+			lv_label_set_text(l, SETTING[id].opt[i].label);
+			lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+			lv_obj_add_event_cb(b, setting_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)(id * 16 + i));
+			if (SETTING[id].opt[i].value == cur) {
+				lv_obj_set_style_bg_color(b, C_ACCENT, 0);
+				lv_obj_set_style_border_color(b, C_ACCENT, 0);
+				lv_obj_set_style_text_color(l, C_ON_ACCENT, 0);
+			}
+		}
+	}
+	const esp_app_desc_t *app = esp_app_get_description();
+	char buf[96];
+	snprintf(buf, sizeof buf, "%s, built %s %s", app->version, app->date, app->time);
+	d_kv("Firmware", buf);
+	d_text("Kept on the Tab5. Only its own touch screen changes them.", C_MUTED);
+}
+
 static const char *const DETAIL_TITLE[] = {
 	[DET_DEVICE] = "This Tab5",     [DET_SOURCES] = "Data from homepi", [DET_WEATHER] = "Weather",
 	[DET_PI] = "Raspberry Pi",      [DET_CLAUDE] = "Claude",            [DET_BUDGET] = "Budget",
 	[DET_PIANO] = "Piano songs",    [DET_PANDORA] = "Pandora",          [DET_LOTTO] = "Lotto",
-	[DET_RECEIPTS] = "Receipts",    [DET_DEVICES] = "Devices on the LAN", [DET_DIET] = "Diet", [DET_CAMERA] = "Camera", [DET_ALERTS] = "Alerts",
+	[DET_RECEIPTS] = "Receipts",    [DET_DEVICES] = "Devices on the LAN", [DET_DIET] = "Diet", [DET_CAMERA] = "Camera", [DET_ALERTS] = "Alerts", [DET_SETTINGS] = "Settings",
 	[DET_TALK] = "Talk",
 };
 
@@ -1398,12 +1640,750 @@ static void open_detail(detail_t d)
 	case DET_ALERTS: detail_alerts(); break;
 	case DET_TALK: detail_talk(); break;
 	case DET_DIET: detail_diet(); break;
+	case DET_SETTINGS: detail_settings(); break;
 	default: break;
 	}
 	ESP_LOGI(TAG, "opened details: %s", DETAIL_TITLE[d]);
 }
 
 /* ======================= layout ======================= */
+
+/* ======================= text shared by the views ======================= */
+
+/* "5 715 zł" (any spaces) -> 5715; -1 without digits. Stops at a decimal comma or the currency. */
+static long whole_zloty(const char *s)
+{
+	long v = 0;
+	bool any = false;
+	for (; *s && *s != ',' && *s != '.' && !isalpha((unsigned char)*s); s++) {
+		if (isdigit((unsigned char)*s)) {
+			v = v * 10 + (*s - '0');
+			any = true;
+		}
+	}
+	return any ? v : -1;
+}
+
+/* weather_temp "0–3 °C (14:00: 2°)" -> temp "0–3 °C", sub "pochmurno · 14:00: 2° · rain 22%", rain "22%" */
+static void weather_text(const cJSON *s, char *temp, size_t ts, char *sub, size_t ss, char *rain_out, size_t rs)
+{
+	char buf[96], detail[64] = "", rain[24];
+	strlcpy(buf, jstr(s, "weather_temp"), sizeof buf);
+	char *paren = strstr(buf, " (");
+	if (paren) {
+		*paren = '\0';
+		strlcpy(detail, paren + 2, sizeof detail);
+		char *close = strrchr(detail, ')');
+		if (close) *close = '\0';
+	}
+	strlcpy(temp, buf, ts);
+	strlcpy(rain, jstr(s, "weather_rain"), sizeof rain); /* "22%, 0.0 mm" */
+	rain[strcspn(rain, ",")] = '\0';
+	snprintf(sub, ss, "%s%s%s%s%s", jstr(s, "weather_sky"), *detail ? " · " : "", detail, *rain ? " · rain " : "",
+	         rain);
+	if (rain_out) {
+		strlcpy(rain_out, rain, rs);
+	}
+}
+
+/* The Pi's Polish sky words in English, for the Words view; anything else as it is */
+static const char *sky_english(const char *sky)
+{
+	static const char *const map[][2] = {
+		{"prawie bezchmurnie", "mostly clear"}, {"bezchmurnie", "clear"},
+		{"częściowe zachmurzenie", "partly cloudy"}, {"pochmurno", "cloudy"},
+		{"mgła", "foggy"}, {"marznąca mżawka", "freezing drizzle"},
+		{"mżawka", "drizzly"}, {"marznący deszcz", "freezing rain"},
+		{"przelotny deszcz", "showery"}, {"deszcz", "rainy"},
+		{"ulewa", "pouring"}, {"przelotny śnieg", "snow showers"},
+		{"śnieżyca", "a snowstorm"}, {"ziarna śniegu", "snow grains"},
+		{"śnieg", "snowy"}, {"burza", "stormy"},
+		{"zmiennie", "changeable"},
+	};
+	for (size_t i = 0; i < sizeof map / sizeof map[0]; i++) {
+		if (strcmp(sky, map[i][0]) == 0) {
+			return map[i][1];
+		}
+	}
+	return sky;
+}
+
+/* "sob 22:00" -> "Saturday 22:00" (Polish short day names from lotto.json) */
+static void english_day(const char *when, char *out, size_t size)
+{
+	static const char *const map[][2] = {
+		{"pon", "Monday"}, {"wt", "Tuesday"}, {"śr", "Wednesday"}, {"czw", "Thursday"}, {"pt", "Friday"},
+		{"sob", "Saturday"}, {"nd", "Sunday"}, {"ndz", "Sunday"}, {"niedz", "Sunday"},
+	};
+	size_t n = strcspn(when, " ");
+	for (size_t i = 0; i < sizeof map / sizeof map[0]; i++) {
+		if (strlen(map[i][0]) == n && strncmp(when, map[i][0], n) == 0) {
+			snprintf(out, size, "%s%s", map[i][1], when + n);
+			return;
+		}
+	}
+	strlcpy(out, when, size);
+}
+
+/* The next four hours from the forecast: "18:00 2° · 19:00 1° · ..."; false without a forecast */
+static bool hours_text(char *buf, size_t size)
+{
+	const cJSON *fc = doc(SRC_FORECAST);
+	int i0 = forecast_now_index(fc);
+	if (i0 < 0) {
+		return false;
+	}
+	const cJSON *h = cJSON_GetObjectItem(fc, "hourly");
+	buf[0] = '\0';
+	for (int i = i0 + 1; i <= i0 + 4; i++) {
+		snprintf(buf + strlen(buf), size - strlen(buf), "%s%.5s %d°", i > i0 + 1 ? " · " : "",
+		         arr_str(h, "time", i) + 11, deg(arr_num(h, "temperature_2m", i)));
+	}
+	return true;
+}
+
+/* This month's spending as a percentage of all of last month, -1 if unknown */
+static int spend_pct(const cJSON *f)
+{
+	long out = whole_zloty(jstr(f, "month_out")), last = whole_zloty(jstr(f, "last_month_out"));
+	return last > 0 && out >= 0 ? (int)(out * 100 / last) : -1;
+}
+
+/* next_lotto "sob 22:00 · 8 mln zł (Plus 1 mln zł)" -> "sob 22:00", "8 mln zł", "Plus 1 mln zł" */
+static void lotto_text(const cJSON *l, char *when, size_t ws, char *prize, size_t ps, char *plus, size_t pls)
+{
+	char buf[160];
+	strlcpy(buf, jstr(l, "next_lotto"), sizeof buf);
+	char *pr = strstr(buf, " · "), *pl = strstr(buf, " (");
+	plus[0] = when[0] = '\0';
+	if (pl) {
+		*pl = '\0';
+		pl += 2;
+		pl[strcspn(pl, ")")] = '\0';
+		strlcpy(plus, pl, pls);
+	}
+	if (pr) {
+		*pr = '\0';
+		strlcpy(prize, pr + strlen(" · "), ps);
+		strlcpy(when, buf, ws);
+	} else {
+		strlcpy(prize, buf, ps);
+	}
+}
+
+/* "up 2 weeks, 6 days" (status.json may add hours and minutes) */
+static void uptime_text(const cJSON *s, char *buf, size_t size)
+{
+	snprintf(buf, size, "up %s", jstr(s, "uptime"));
+	char *comma = strchr(buf, ',');
+	if (comma && (comma = strchr(comma + 1, ','))) *comma = '\0';
+}
+
+static void pandora_text(const cJSON *s, char *buf, size_t size)
+{
+	int sent = (int)jnum(s, "sent_today", 0), rem = (int)jnum(s, "reminders", 0);
+	snprintf(buf, size, "Pandora · %d sent today", sent);
+	if (rem > 0) {
+		snprintf(buf + strlen(buf), size - strlen(buf), " · %d reminder%s", rem, rem == 1 ? "" : "s");
+	}
+}
+
+/* What is wrong with the Pi, if anything: stopped containers, power, heat */
+static bool pi_trouble(char *out, size_t size)
+{
+	const cJSON *s = doc(SRC_STATUS);
+	int stopped = cJSON_GetArraySize(cJSON_GetObjectItem(s, "stopped"));
+	double t = jnum(s, "temp", 0);
+	if (stopped > 0) {
+		snprintf(out, size, "%d container%s stopped", stopped, stopped == 1 ? "" : "s");
+	} else if (*jstr(s, "power") && strcmp(jstr(s, "power"), "OK") != 0) {
+		snprintf(out, size, "power %s", jstr(s, "power"));
+	} else if (t >= 70) {
+		snprintf(out, size, "%.0f °C", t);
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/* The next meal still to eat, today or on the next catering day (NULL if none); its day in *day_out.
+ * A meal before one marked as eaten was skipped or not marked: it is not "next" any more. */
+static const cJSON *next_meal(const cJSON **day_out)
+{
+	const cJSON *day;
+	cJSON_ArrayForEach(day, cJSON_GetObjectItem(doc(SRC_DIET), "days"))
+	{
+		if (!cJSON_IsTrue(cJSON_GetObjectItem(day, "catering"))) {
+			continue;
+		}
+		const cJSON *m, *next = NULL;
+		cJSON_ArrayForEach(m, cJSON_GetObjectItem(day, "meals"))
+		{
+			if (strcmp(jstr(m, "status"), "done") == 0) {
+				next = NULL;
+			} else if (!next) {
+				next = m;
+			}
+		}
+		if (next) {
+			*day_out = day;
+			return next;
+		}
+	}
+	return NULL;
+}
+
+/* ======================= Board view ======================= */
+/* What comes next, as a departures board: meals, weather, rain, sunrise and sunset, draws, soonest first.
+ * Each row opens its details; the pills at the top right open weather, budget and the Pi. */
+
+#define BOARD_ROWS 10
+
+typedef struct {
+	time_t at;
+	char what[24], detail[128];
+	detail_t det;
+	bool now; /* due already (a meal not marked eaten) */
+} board_item_t;
+
+static struct {
+	lv_obj_t *clock, *date, *weather, *budget, *pi;
+	lv_obj_t *row[BOARD_ROWS], *time[BOARD_ROWS], *what[BOARD_ROWS], *detail[BOARD_ROWS], *when[BOARD_ROWS];
+	detail_t det[BOARD_ROWS];
+	int rows, minute;
+} s_board;
+
+/* "2026-12-18T07:24" (forecast, local time) -> time_t; 0 if it does not parse */
+static time_t iso_time(const char *s)
+{
+	struct tm tm = {0};
+	if (sscanf(s, "%d-%d-%dT%d:%d", &tm.tm_year, &tm.tm_mon, &tm.tm_mday, &tm.tm_hour, &tm.tm_min) != 5) {
+		return 0;
+	}
+	tm.tm_year -= 1900;
+	tm.tm_mon -= 1;
+	tm.tm_isdst = -1;
+	return mktime(&tm);
+}
+
+/* Polish short day name ("sob") -> 0 Sunday .. 6 Saturday, -1 unknown */
+static int pl_weekday(const char *s, size_t n)
+{
+	static const struct {
+		const char *name;
+		int wday;
+	} map[] = {{"pon", 1}, {"wt", 2}, {"śr", 3}, {"czw", 4}, {"pt", 5}, {"sob", 6}, {"nd", 0}, {"ndz", 0}, {"niedz", 0}};
+	for (size_t i = 0; i < sizeof map / sizeof map[0]; i++) {
+		if (strlen(map[i].name) == n && strncmp(s, map[i].name, n) == 0) {
+			return map[i].wday;
+		}
+	}
+	return -1;
+}
+
+/* "sob 22:00" -> its next time from now; 0 if it does not parse */
+static time_t weekday_time(const char *when, time_t now)
+{
+	size_t n = strcspn(when, " ");
+	int wday = pl_weekday(when, n), h, m;
+	if (wday < 0 || sscanf(when + n, " %d:%d", &h, &m) != 2) {
+		return 0;
+	}
+	struct tm tm;
+	localtime_r(&now, &tm);
+	tm.tm_mday += (wday - tm.tm_wday + 7) % 7;
+	tm.tm_hour = h;
+	tm.tm_min = m;
+	tm.tm_sec = 0;
+	tm.tm_isdst = -1;
+	time_t t = mktime(&tm);
+	if (t < now) {
+		tm.tm_mday += 7;
+		tm.tm_isdst = -1;
+		t = mktime(&tm);
+	}
+	return t;
+}
+
+/* A day of diet.json ("18.12") at "18:30" -> time_t, this year or the next */
+static time_t meal_time(const cJSON *day, const char *hhmm, time_t now)
+{
+	struct tm tm;
+	localtime_r(&now, &tm);
+	int d, mo, h, m;
+	if (sscanf(jstr(day, "date"), "%d.%d", &d, &mo) != 2 || sscanf(hhmm, "%d:%d", &h, &m) != 2) {
+		return 0;
+	}
+	int year = tm.tm_year + (mo < tm.tm_mon + 1 - 6 ? 1 : 0); /* January's menu seen in December */
+	struct tm t = {.tm_year = year, .tm_mon = mo - 1, .tm_mday = d, .tm_hour = h, .tm_min = m, .tm_isdst = -1};
+	return mktime(&t);
+}
+
+static const char *meal_english(const char *meal)
+{
+	if (strcmp(meal, "Śniadanie") == 0) return "Breakfast";
+	if (strcmp(meal, "II śniadanie") == 0) return "Brunch";
+	if (strcmp(meal, "Obiad") == 0) return "Lunch";
+	if (strcmp(meal, "Podwieczorek") == 0) return "Snack";
+	if (strcmp(meal, "Kolacja") == 0) return "Dinner";
+	return meal;
+}
+
+static board_item_t *board_add(board_item_t *items, int *n, int max, time_t at, const char *what, detail_t det)
+{
+	if (*n >= max || at == 0) {
+		return NULL;
+	}
+	board_item_t *it = &items[(*n)++];
+	memset(it, 0, sizeof *it);
+	it->at = at;
+	it->det = det;
+	strlcpy(it->what, what, sizeof it->what);
+	return it;
+}
+
+static int board_cmp(const void *a, const void *b)
+{
+	const board_item_t *x = a, *y = b;
+	return x->at < y->at ? -1 : x->at > y->at;
+}
+
+/* Everything with a time from now on, soonest first */
+static int board_collect(board_item_t *items, int max)
+{
+	int n = 0;
+	time_t now = time(NULL);
+	board_item_t *it;
+
+	/* the next meal only: the menu is behind the Meals pill */
+	const cJSON *day = NULL, *m = next_meal(&day);
+	if (m) {
+		time_t at = meal_time(day, jstr(m, "time"), now);
+		bool due = strcmp(jstr(m, "status"), "due") == 0;
+		if ((it = board_add(items, &n, max, due && at < now ? now : at, meal_english(jstr(m, "meal")), DET_DIET))) {
+			strlcpy(it->detail, *jstr(m, "name") ? jstr(m, "name") : jstr(m, "meal"), sizeof it->detail);
+			it->now = due;
+		}
+	}
+
+	const cJSON *fc = doc(SRC_FORECAST);
+	int i0 = forecast_now_index(fc);
+	if (i0 >= 0) {
+		const cJSON *h = cJSON_GetObjectItem(fc, "hourly");
+		int hn = cJSON_GetArraySize(cJSON_GetObjectItem(h, "time"));
+		if (i0 + 1 < hn && (it = board_add(items, &n, max, iso_time(arr_str(h, "time", i0 + 1)), "Weather", DET_WEATHER))) {
+			double p = arr_num(h, "precipitation_probability", i0 + 1);
+			snprintf(it->detail, sizeof it->detail, "%d° · %s", deg(arr_num(h, "temperature_2m", i0 + 1)),
+			         sky_english(weather_word((int)arr_num(h, "weather_code", i0 + 1))));
+			if (p >= 20) {
+				snprintf(it->detail + strlen(it->detail), sizeof it->detail - strlen(it->detail), " · rain %.0f%%", p);
+			}
+		}
+		/* the next rainy spell in the coming 12 hours */
+		for (int i = i0 + 1; i < i0 + 13 && i < hn; i++) {
+			if (arr_num(h, "precipitation_probability", i) < 50) {
+				continue;
+			}
+			int e = i;
+			double top = 0;
+			while (e < hn && arr_num(h, "precipitation_probability", e) >= 50) {
+				top = fmax(top, arr_num(h, "precipitation_probability", e));
+				e++;
+			}
+			if ((it = board_add(items, &n, max, iso_time(arr_str(h, "time", i)), "Rain", DET_WEATHER))) {
+				snprintf(it->detail, sizeof it->detail, "until %.5s · up to %.0f%%",
+				         e < hn ? arr_str(h, "time", e) + 11 : "later", top);
+			}
+			break;
+		}
+		/* the next sunrise and sunset */
+		const cJSON *d = cJSON_GetObjectItem(fc, "daily");
+		bool got_rise = false, got_set = false;
+		for (int i = 0; i < cJSON_GetArraySize(cJSON_GetObjectItem(d, "sunrise")); i++) {
+			time_t r = iso_time(arr_str(d, "sunrise", i)), s = iso_time(arr_str(d, "sunset", i));
+			if (!got_rise && r > now && (it = board_add(items, &n, max, r, "Sunrise", DET_WEATHER))) {
+				got_rise = true;
+				snprintf(it->detail, sizeof it->detail, "that day %d…%d°", deg(arr_num(d, "temperature_2m_min", i)),
+				         deg(arr_num(d, "temperature_2m_max", i)));
+			}
+			if (!got_set && s > now && (it = board_add(items, &n, max, s, "Sunset", DET_WEATHER))) {
+				got_set = true;
+				long day_s = r && s > r ? (long)(s - r) : 0;
+				snprintf(it->detail, sizeof it->detail, "daylight %ld h %02ld min", day_s / 3600, day_s % 3600 / 60);
+			}
+		}
+	}
+
+	const cJSON *l = doc(SRC_LOTTO);
+	if (l) {
+		char when[48], prize[64], plus[48];
+		lotto_text(l, when, sizeof when, prize, sizeof prize, plus, sizeof plus);
+		if ((it = board_add(items, &n, max, weekday_time(when, now), "Lotto", DET_LOTTO))) {
+			snprintf(it->detail, sizeof it->detail, "%s%s%s", prize, *plus ? " · " : "", plus);
+		}
+		char euro[96];
+		strlcpy(euro, jstr(l, "next_euro"), sizeof euro); /* "pt 19:30 · 210 mln zł" */
+		char *dot = strstr(euro, " · ");
+		if (dot) {
+			*dot = '\0';
+			if ((it = board_add(items, &n, max, weekday_time(euro, now), "Eurojackpot", DET_LOTTO))) {
+				strlcpy(it->detail, dot + strlen(" · "), sizeof it->detail);
+			}
+		}
+	}
+	qsort(items, n, sizeof items[0], board_cmp);
+	return n;
+}
+
+/* "NOW", "IN 12 MIN", "TODAY", "TOMORROW" or the weekday */
+static void board_when(const board_item_t *it, time_t now, char *out, size_t size)
+{
+	struct tm a, b;
+	localtime_r(&it->at, &a);
+	localtime_r(&now, &b);
+	long mins = (long)(it->at - now) / 60;
+	int days = (a.tm_year - b.tm_year) * 366 + a.tm_yday - b.tm_yday;
+	if (it->now || mins <= 0) {
+		strlcpy(out, "NOW", size);
+	} else if (mins < 60) {
+		snprintf(out, size, "IN %ld MIN", mins);
+	} else if (days == 0) {
+		strlcpy(out, "TODAY", size);
+	} else if (days == 1) {
+		strlcpy(out, "TOMORROW", size);
+	} else {
+		snprintf(out, size, "%.3s", DAYS[a.tm_wday]);
+		for (char *p = out; *p; p++) *p = toupper((unsigned char)*p);
+	}
+}
+
+static void board_fill(void)
+{
+	if (!s_board.clock) {
+		return;
+	}
+	char buf[160], t[48], w[160];
+	struct tm tm;
+	time_t now = time(NULL);
+	if (time_ok(&tm)) {
+		lv_label_set_text_fmt(s_board.clock, "%02d:%02d", tm.tm_hour, tm.tm_min);
+		lv_label_set_text_fmt(s_board.date, "%s, %d %s", DAYS[tm.tm_wday], tm.tm_mday, MONTHS[tm.tm_mon]);
+		s_board.minute = tm.tm_min;
+	}
+	const cJSON *s = doc(SRC_STATUS);
+	if (s) {
+		weather_text(s, t, sizeof t, w, sizeof w, NULL, 0);
+		const char *sky = sky_english(jstr(s, "weather_sky"));
+		snprintf(buf, sizeof buf, "%s%s%s", t, *sky ? " · " : "", sky);
+		set(s_board.weather, buf);
+		snprintf(buf, sizeof buf, "Pi %s", jstr(s, "containers"));
+		buf[strcspn(buf + 3, " ") + 3] = '\0'; /* "Pi 13/13" */
+		set(s_board.pi, buf);
+	}
+	const cJSON *f = doc(SRC_FINANCE);
+	if (f) {
+		snprintf(buf, sizeof buf, "Spent %s", jstr(f, "month_out"));
+		set(s_board.budget, buf);
+	}
+
+	/* static: about 2 KB, and this also runs in ui_init() on the main task's small stack (LVGL lock held) */
+	static board_item_t items[12];
+	int n = board_collect(items, sizeof items / sizeof items[0]);
+	for (int i = 0; i < s_board.rows; i++) {
+		if (i >= n) {
+			lv_obj_add_flag(s_board.row[i], LV_OBJ_FLAG_HIDDEN);
+			continue;
+		}
+		lv_obj_remove_flag(s_board.row[i], LV_OBJ_FLAG_HIDDEN);
+		struct tm at;
+		localtime_r(&items[i].at, &at);
+		snprintf(buf, sizeof buf, "%02d:%02d", at.tm_hour, at.tm_min);
+		set_if_changed(s_board.time[i], items[i].now ? "now" : buf);
+		set_if_changed(s_board.what[i], items[i].what);
+		set_if_changed(s_board.detail[i], items[i].detail);
+		board_when(&items[i], now, buf, sizeof buf);
+		set_if_changed(s_board.when[i], buf);
+		lv_obj_set_style_text_color(s_board.when[i], items[i].now ? C_WARN : i == 0 ? C_ACCENT : C_MUTED, 0);
+		s_board.det[i] = items[i].det;
+	}
+}
+
+static void board_row_clicked(lv_event_t *e)
+{
+	open_detail(s_board.det[(int)(intptr_t)lv_event_get_user_data(e)]);
+}
+
+/* From tick(): the clock and "IN 12 MIN" change every minute */
+static void board_tick(void)
+{
+	struct tm tm;
+	if (s_board.clock && time_ok(&tm) && tm.tm_min != s_board.minute) {
+		board_fill();
+	}
+}
+
+static void build_board(lv_obj_t *c, int cw, int ch)
+{
+	memset(&s_board, 0, sizeof s_board);
+	s_board.minute = -1;
+	int x0 = MARGIN, y0 = 18;
+	/* top: the time and date; pills for weather, budget and the Pi */
+	s_board.clock = text(c, font_44, C_ACCENT, x0, y0 - 4, "--:--");
+	s_board.date = text(c, font_22, C_MUTED, x0 + 150, y0 + 14, "");
+	lv_obj_t *chips = row(c, 10);
+	lv_obj_align(chips, LV_ALIGN_TOP_RIGHT, -x0, y0);
+	s_board.weather = pill(chips, 46, NULL, DET_WEATHER);
+	s_board.budget = pill(chips, 46, NULL, DET_BUDGET);
+	s_board.pi = pill(chips, 46, NULL, DET_PI);
+	int top = y0 + 46 + 18;
+	if (!ui.landscape) { /* the pills go under the time */
+		lv_obj_align(chips, LV_ALIGN_TOP_LEFT, x0, y0 + 64);
+		top += 64;
+	}
+
+	/* column headings, then the rows */
+	int col_what = ui.landscape ? 150 : 120, col_detail = ui.landscape ? 400 : 290;
+	const char *heads[] = {"TIME", "WHAT", "DETAIL"};
+	int hx[] = {16, col_what, col_detail};
+	for (int i = 0; i < 3; i++) {
+		lv_obj_t *h = text(c, font_14, C_MUTED, x0 + hx[i], top, heads[i]);
+		lv_obj_set_style_text_letter_space(h, 2, 0);
+	}
+	lv_obj_set_style_text_letter_space(text_right(c, font_14, C_MUTED, x0 + 16, top, "WHEN"), 2, 0);
+	top += 26;
+	/* the pills at the bottom take one line in landscape, up to three in portrait */
+	int rh = ui.landscape ? 56 : 64, gap = 6, bottom = GAP + (ui.landscape ? 46 : 3 * 46 + 2 * 12) + 18;
+	s_board.rows = (ch - top - bottom + gap) / (rh + gap);
+	if (s_board.rows > BOARD_ROWS) {
+		s_board.rows = BOARD_ROWS;
+	}
+	int when_w = 130;
+	for (int i = 0; i < s_board.rows; i++) {
+		lv_obj_t *b = box(c, x0, top + i * (rh + gap), cw, rh, C_PANEL, 10);
+		lv_obj_set_style_border_color(b, C_LINE, 0);
+		lv_obj_set_style_border_width(b, 1, 0);
+		lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+		lv_obj_set_style_bg_color(b, C_PANEL2, LV_STATE_PRESSED);
+		lv_obj_add_event_cb(b, board_row_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+		int ty = (rh - lv_font_get_line_height(font_26)) / 2, wy = (rh - lv_font_get_line_height(font_22)) / 2;
+		s_board.time[i] = text(b, font_26, C_ACCENT, 16, ty, "");
+		s_board.what[i] = text_clip(b, font_22, C_TEXT, col_what, wy, col_detail - col_what - 16, "");
+		s_board.detail[i] = text_clip(b, font_20, C_MUTED, col_detail, (rh - lv_font_get_line_height(font_20)) / 2,
+		                              cw - col_detail - when_w - 24, "");
+		s_board.when[i] = text_right(b, font_17, C_MUTED, 16, (rh - lv_font_get_line_height(font_17)) / 2, "");
+		lv_obj_set_style_text_letter_space(s_board.when[i], 1, 0);
+		s_board.row[i] = b;
+		lv_obj_add_flag(b, LV_OBJ_FLAG_HIDDEN);
+	}
+	build_pills(c, x0, ch - bottom + GAP, cw);
+	board_fill();
+}
+
+/* ======================= Words view ======================= */
+/* The dashboard as a few sentences in big type; the amber (and green or red) parts open their details. One span
+ * group holds it all (cheap on internal memory), rebuilt on new data and every minute. */
+
+#define WORDS_MAX 16 /* tappable parts */
+
+static struct {
+	lv_obj_t *box, *group;
+	lv_span_t *span[WORDS_MAX], *last;
+	detail_t det[WORDS_MAX];
+	char last_text[200];
+	int n, w, h, minute;
+} s_words;
+
+static void words_clicked(lv_event_t *e)
+{
+	lv_point_t p;
+	lv_indev_get_point(lv_indev_active(), &p);
+	lv_span_t *sp = lv_spangroup_get_span_by_point(s_words.group, &p);
+	for (int i = 0; sp && i < s_words.n; i++) {
+		if (s_words.span[i] == sp) {
+			open_detail(s_words.det[i]);
+			return;
+		}
+	}
+}
+
+/* Plain text with DET_NONE, otherwise tappable. The text may break into lines between parts: a part's leading
+ * space goes to the end of the part before, so no line starts with a space. */
+static void words_add(const char *t, lv_color_t color, detail_t d)
+{
+	if (*t == ' ' && s_words.last) {
+		strlcat(s_words.last_text, " ", sizeof s_words.last_text);
+		lv_span_set_text(s_words.last, s_words.last_text);
+		t++;
+	}
+	if (!*t) {
+		return;
+	}
+	/* a number keeps its unit on the same line ("1–5 °C", "8 mln zł"): no-break space after a digit */
+	char buf[sizeof s_words.last_text];
+	size_t o = 0;
+	for (const char *c = t; *c && o + 3 < sizeof buf; c++) {
+		if (*c == ' ' && c > t && isdigit((unsigned char)c[-1]) && c[1]) {
+			buf[o++] = (char)0xC2;
+			buf[o++] = (char)0xA0;
+		} else {
+			buf[o++] = *c;
+		}
+	}
+	buf[o] = '\0';
+	lv_span_t *sp = lv_spangroup_add_span(s_words.group);
+	lv_span_set_text(sp, buf);
+	lv_style_set_text_color(lv_span_get_style(sp), color);
+	s_words.last = sp;
+	strlcpy(s_words.last_text, buf, sizeof s_words.last_text);
+	if (d != DET_NONE && s_words.n < WORDS_MAX) {
+		s_words.span[s_words.n] = sp;
+		s_words.det[s_words.n++] = d;
+	}
+}
+
+/* A tappable part with the punctuation after it, so a line never starts with "," or "." */
+static void words_part(const char *t, const char *punct, lv_color_t color, detail_t d)
+{
+	char buf[200];
+	snprintf(buf, sizeof buf, "%s%s", t, punct);
+	words_add(buf, color, d);
+}
+
+/* Plain parts start with a space or follow one: the text breaks only between words (see words_add) */
+static void words_write(void)
+{
+	char a[160], b[200];
+	struct tm tm;
+	const cJSON *s = doc(SRC_STATUS), *f = doc(SRC_FINANCE), *l = doc(SRC_LOTTO), *dv = doc(SRC_DEVICES);
+	if (time_ok(&tm)) {
+		words_add("It's ", C_TEXT, DET_NONE);
+		snprintf(a, sizeof a, "%02d:%02d", tm.tm_hour, tm.tm_min);
+		words_add(a, C_ACCENT, DET_DEVICE); /* like the clock tile once did: the Tab5's own details */
+		snprintf(b, sizeof b, " on %s, %d %s. ", DAYS[tm.tm_wday], tm.tm_mday, MONTHS[tm.tm_mon]);
+		words_add(b, C_TEXT, DET_NONE);
+	}
+	if (s && *jstr(s, "weather_temp")) {
+		char temp[48], sub[160], rain[24];
+		weather_text(s, temp, sizeof temp, sub, sizeof sub, rain, sizeof rain);
+		const char *sky = sky_english(jstr(s, "weather_sky"));
+		words_add("Outside it's ", C_TEXT, DET_NONE);
+		snprintf(a, sizeof a, "%s%s%s", temp, *sky ? " and " : "", sky);
+		words_part(a, *rain ? "," : ".", C_ACCENT, DET_WEATHER);
+		if (*rain) {
+			words_add(" with a ", C_TEXT, DET_NONE);
+			snprintf(a, sizeof a, "%s chance of rain", rain);
+			words_part(a, ".", C_ACCENT, DET_WEATHER);
+		}
+		words_add(" ", C_TEXT, DET_NONE);
+	}
+	if (f && *jstr(f, "month_out")) {
+		int pct = spend_pct(f);
+		words_add("You've spent ", C_TEXT, DET_NONE);
+		words_part(jstr(f, "month_out"), "", C_ACCENT, DET_BUDGET);
+		if (pct >= 0) {
+			words_add(" this month, ", C_TEXT, DET_NONE);
+			snprintf(a, sizeof a, "%d%% of last month", pct);
+			words_part(a, ".", C_ACCENT, DET_BUDGET);
+			words_add(" ", C_TEXT, DET_NONE);
+		} else {
+			words_add(" this month. ", C_TEXT, DET_NONE);
+		}
+	}
+	if (l && *jstr(l, "next_lotto")) {
+		char when[48], prize[64], plus[48], day[64];
+		lotto_text(l, when, sizeof when, prize, sizeof prize, plus, sizeof plus);
+		english_day(when, day, sizeof day);
+		if (*day) {
+			words_add("The next Lotto, ", C_TEXT, DET_NONE);
+			words_part(day, ",", C_ACCENT, DET_LOTTO);
+			words_add(" is worth ", C_TEXT, DET_NONE);
+		} else {
+			words_add("The next Lotto is worth ", C_TEXT, DET_NONE);
+		}
+		words_part(prize, ".", C_ACCENT, DET_LOTTO);
+		words_add(" ", C_TEXT, DET_NONE);
+	}
+	if (s) {
+		char why[64];
+		bool bad = pi_trouble(why, sizeof why);
+		words_add(bad ? "The Pi needs a look: " : "The Pi is ", C_TEXT, DET_NONE);
+		words_part(bad ? why : "fine", dv ? "" : ".", bad ? C_BAD : C_OK, DET_PI);
+		if (dv) {
+			words_add(" and ", C_TEXT, DET_NONE);
+			snprintf(a, sizeof a, "%s devices", jstr(dv, "count"));
+			words_add(a, C_ACCENT, DET_DEVICES);
+			words_add(" are online.", C_TEXT, DET_NONE);
+		}
+		words_add(" ", C_TEXT, DET_NONE);
+		int sent = (int)jnum(s, "sent_today", 0), rem = (int)jnum(s, "reminders", 0);
+		if (sent > 0 || rem > 0) {
+			words_add("Pandora sent ", C_TEXT, DET_NONE);
+			snprintf(a, sizeof a, "%d message%s", sent, sent == 1 ? "" : "s");
+			words_add(a, C_ACCENT, DET_PANDORA);
+			if (rem > 0) {
+				words_add(" today and has ", C_TEXT, DET_NONE);
+				snprintf(a, sizeof a, "%d reminder%s", rem, rem == 1 ? "" : "s");
+				words_add(a, C_ACCENT, DET_PANDORA);
+				words_add(" waiting.", C_TEXT, DET_NONE);
+			} else {
+				words_add(" today.", C_TEXT, DET_NONE);
+			}
+		}
+	}
+}
+
+static void words_fill(void)
+{
+	if (!s_words.box) {
+		return;
+	}
+	lv_obj_clean(s_words.box);
+	s_words.n = 0;
+	s_words.last = NULL;
+	lv_obj_t *g = s_words.group = lv_spangroup_create(s_words.box);
+	lv_obj_set_size(g, s_words.w, LV_SIZE_CONTENT);
+	lv_spangroup_set_mode(g, LV_SPAN_MODE_BREAK);
+	lv_obj_set_style_text_color(g, C_TEXT, 0);
+	lv_obj_set_style_text_line_space(g, 14, 0);
+	lv_obj_add_flag(g, LV_OBJ_FLAG_CLICKABLE);
+	lv_obj_add_event_cb(g, words_clicked, LV_EVENT_CLICKED, NULL);
+	words_write();
+	/* as big as fits */
+	const lv_font_t *fonts[] = {font_44, font_34, font_26};
+	for (size_t i = 0; i < sizeof fonts / sizeof fonts[0]; i++) {
+		lv_obj_set_style_text_font(g, fonts[i], 0);
+		lv_spangroup_refresh(g);
+		lv_obj_update_layout(g);
+		if (lv_obj_get_height(g) <= s_words.h) {
+			break;
+		}
+	}
+	lv_obj_align(g, LV_ALIGN_LEFT_MID, 0, 0);
+	struct tm tm;
+	s_words.minute = time_ok(&tm) ? tm.tm_min : -1;
+}
+
+/* From tick(): the time is in the text */
+static void words_tick(void)
+{
+	struct tm tm;
+	if (s_words.box && time_ok(&tm) && tm.tm_min != s_words.minute) {
+		words_fill();
+	}
+}
+
+static void build_words(lv_obj_t *c, int cw, int ch)
+{
+	memset(&s_words, 0, sizeof s_words);
+	int inset = ui.landscape ? 56 : 40, y0 = 18;
+	s_words.w = cw + 2 * MARGIN - 2 * inset;
+	s_words.h = ch - y0 - (GAP + 46 + 18);
+	s_words.box = box(c, inset, y0, s_words.w, s_words.h, C_BG, 0);
+	build_pills(c, MARGIN, y0 + s_words.h + GAP, cw);
+	words_fill();
+}
+
+static void build_bento(lv_obj_t *c, int cw);
 
 static void build(void)
 {
@@ -1429,9 +2409,20 @@ static void build(void)
 	build_header(W);
 
 	lv_obj_t *c = s_content;
+	int cw = W - 2 * MARGIN, ch = H - HEADER_H;
+	switch (s_view) {
+	case VIEW_BOARD: build_board(c, cw, ch); break;
+	case VIEW_WORDS: build_words(c, cw, ch); break;
+	default: build_bento(c, cw); break;
+	}
+	practice_rebuild(); /* covers the dashboard while it is open */
+}
+
+static void build_bento(lv_obj_t *c, int cw)
+{
 	/* Bento: a tall row (clock, budget, piano), a short row (Pi, home, Lotto), then the pills. Landscape fits
 	 * without scrolling; portrait stacks the same tiles two to a row. */
-	int x0 = MARGIN, y0 = 18, cw = W - 2 * MARGIN, tall = 320, low = 210, y;
+	int x0 = MARGIN, y0 = 18, tall = 320, low = 210, y;
 	if (ui.landscape) {
 		int wide = (cw - 2 * GAP) * 13 / 33, col = (cw - 2 * GAP - wide) / 2;
 		int x1 = x0 + wide + GAP, x2 = x1 + col + GAP;
@@ -1455,26 +2446,12 @@ static void build(void)
 		build_lotto(c, x1, y, col, low);
 	}
 	build_pills(c, x0, y + low + GAP, cw);
-	practice_rebuild(); /* covers the dashboard while it is open */
 }
 
 /* ======================= refresh ======================= */
 
-/* "5 715 zł" (any spaces) -> 5715; -1 without digits. Stops at a decimal comma or the currency. */
-static long whole_zloty(const char *s)
-{
-	long v = 0;
-	bool any = false;
-	for (; *s && *s != ',' && *s != '.' && !isalpha((unsigned char)*s); s++) {
-		if (isdigit((unsigned char)*s)) {
-			v = v * 10 + (*s - '0');
-			any = true;
-		}
-	}
-	return any ? v : -1;
-}
-
-static void refresh_tiles(void)
+/* Header and pills: the same in every view */
+static void refresh_shared(void)
 {
 	char buf[200];
 	const cJSON *s = doc(SRC_STATUS);
@@ -1491,29 +2468,68 @@ static void refresh_tiles(void)
 		set_dot(ui.containers_dot, cJSON_GetArraySize(cJSON_GetObjectItem(s, "stopped")) > 0 ? C_BAD : C_OK);
 		snprintf(buf, sizeof buf, "updated %s", jstr(s, "updated"));
 		set(ui.updated, buf);
+		snprintf(buf, sizeof buf, "Claude · session %s · week %s", jstr(s, "claude_5h_left"),
+		         jstr(s, "claude_week_left"));
+		set(ui.claude, buf);
+	}
 
-		const char *sky = jstr(s, "weather_sky");
-		lv_label_set_text(ui.weather_icon, weather_symbol(sky));
-		strlcpy(buf, jstr(s, "weather_temp"), sizeof buf); /* "0–3 °C (14:00: 2°)" */
-		char detail[64] = "";
-		char *paren = strstr(buf, " (");
-		if (paren) {
-			*paren = '\0';
-			strlcpy(detail, paren + 2, sizeof detail);
-			char *close = strrchr(detail, ')');
-			if (close) *close = '\0';
+	/* Alerts: notifications.json {"items":[{"when","level","text"}...]}, newest first, last 24 h */
+	const cJSON *al = doc(SRC_ALERTS);
+	int n_alerts = al ? cJSON_GetArraySize(cJSON_GetObjectItem(al, "items")) : 0;
+	if (n_alerts > 0 && ui.alerts) {
+		int worst = 0; /* 0 info, 1 warn, 2 bad */
+		const cJSON *it;
+		cJSON_ArrayForEach(it, cJSON_GetObjectItem(al, "items"))
+		{
+			const char *lv = jstr(it, "level");
+			worst = strcmp(lv, "bad") == 0 ? 2 : (strcmp(lv, "warn") == 0 && worst < 1 ? 1 : worst);
 		}
-		set(ui.weather_temp, buf);
-		/* "pochmurno · 14:00: 2° · rain 22%" (weather_rain is "22%, 0.0 mm") */
-		char rain[24];
-		strlcpy(rain, jstr(s, "weather_rain"), sizeof rain);
-		rain[strcspn(rain, ",")] = '\0';
-		snprintf(buf, sizeof buf, "%s%s%s%s%s", sky, *detail ? " · " : "", detail, *rain ? " · rain " : "", rain);
-		set(ui.weather_sub, buf);
+		const cJSON *first = cJSON_GetArrayItem(cJSON_GetObjectItem(al, "items"), 0);
+		snprintf(buf, sizeof buf, "%d alert%s · %s", n_alerts, n_alerts == 1 ? "" : "s", jstr(first, "text"));
+		/* the whole text is in its details: keep the pill short (cut on a whole UTF-8 character) */
+		size_t cut = 34;
+		if (strlen(buf) > cut) {
+			while (cut > 0 && ((unsigned char)buf[cut] & 0xC0) == 0x80) {
+				cut--;
+			}
+			strcpy(buf + cut, "…");
+		}
+		set(ui.alerts, buf);
+		set_dot(ui.alerts_dot, worst == 2 ? C_BAD : worst == 1 ? C_WARN : C_ACCENT);
+		lv_obj_remove_flag(lv_obj_get_parent(ui.alerts), LV_OBJ_FLAG_HIDDEN);
+	} else if (ui.alerts) {
+		lv_obj_add_flag(lv_obj_get_parent(ui.alerts), LV_OBJ_FLAG_HIDDEN);
+	}
 
-		snprintf(buf, sizeof buf, "up %s", jstr(s, "uptime")); /* keep "2 weeks, 6 days" */
-		char *comma = strchr(buf, ',');
-		if (comma && (comma = strchr(comma + 1, ','))) *comma = '\0';
+	/* Meals pill: the next meal; the menu is in its details */
+	const cJSON *day = NULL, *next = next_meal(&day);
+	if (!doc(SRC_DIET)) {
+		set(ui.meals, "Meals · no menu");
+		set_dot(ui.meals_dot, C_MUTED);
+	} else if (!next) {
+		set(ui.meals, "Meals · all eaten");
+		set_dot(ui.meals_dot, C_OK);
+	} else {
+		const char *st = jstr(next, "status");
+		bool today = cJSON_IsTrue(cJSON_GetObjectItem(day, "today"));
+		snprintf(buf, sizeof buf, "Meals · %s%s%s %s%s", today ? "" : jstr(day, "date"), today ? "" : " ",
+		         jstr(next, "time"), jstr(next, "meal"), strcmp(st, "due") == 0 ? " · now" : "");
+		set(ui.meals, buf);
+		set_dot(ui.meals_dot, meal_color(st));
+	}
+}
+
+static void refresh_bento(void)
+{
+	char buf[200], sub[160];
+	const cJSON *s = doc(SRC_STATUS);
+	if (s) {
+		lv_label_set_text(ui.weather_icon, weather_symbol(jstr(s, "weather_sky")));
+		weather_text(s, buf, sizeof buf, sub, sizeof sub, NULL, 0);
+		set(ui.weather_temp, buf);
+		set(ui.weather_sub, sub);
+
+		uptime_text(s, buf, sizeof buf);
 		set(ui.uptime, buf);
 		double t = jnum(s, "temp", 0);
 		lv_label_set_text_fmt(ui.temp, "%.0f °C", t);
@@ -1522,16 +2538,7 @@ static void refresh_tiles(void)
 		set(ui.disk, jstr(s, "disk_free"));
 		set(ui.power, jstr(s, "power"));
 		lv_obj_set_style_text_color(ui.power, strcmp(jstr(s, "power"), "OK") == 0 ? C_OK : C_BAD, 0);
-
-		snprintf(buf, sizeof buf, "Claude · session %s · week %s", jstr(s, "claude_5h_left"),
-		         jstr(s, "claude_week_left"));
-		set(ui.claude, buf);
-
-		int sent = (int)jnum(s, "sent_today", 0), rem = (int)jnum(s, "reminders", 0);
-		snprintf(buf, sizeof buf, "Pandora · %d sent today", sent);
-		if (rem > 0) {
-			snprintf(buf + strlen(buf), sizeof buf - strlen(buf), " · %d reminder%s", rem, rem == 1 ? "" : "s");
-		}
+		pandora_text(s, buf, sizeof buf);
 		set(ui.pandora, buf);
 	}
 
@@ -1543,15 +2550,7 @@ static void refresh_tiles(void)
 		lv_label_set_text_fmt(ui.mem, "%.0f %%", jnum(q, "mem", 0));
 	}
 
-	const cJSON *fc = doc(SRC_FORECAST);
-	int i0 = forecast_now_index(fc);
-	if (i0 >= 0) {
-		const cJSON *h = cJSON_GetObjectItem(fc, "hourly");
-		buf[0] = '\0';
-		for (int i = i0 + 1; i <= i0 + 4; i++) {
-			snprintf(buf + strlen(buf), sizeof buf - strlen(buf), "%s%.5s %d°", i > i0 + 1 ? " · " : "",
-			         arr_str(h, "time", i) + 11, deg(arr_num(h, "temperature_2m", i)));
-		}
+	if (hours_text(buf, sizeof buf)) {
 		set(ui.hours, buf);
 	}
 
@@ -1566,9 +2565,8 @@ static void refresh_tiles(void)
 		set(ui.fin_updated, jstr(f, "updated"));
 		set(ui.month_out, jstr(f, "month_out"));
 		/* this month's spending against all of last month */
-		long out = whole_zloty(jstr(f, "month_out")), last = whole_zloty(jstr(f, "last_month_out"));
-		if (last > 0 && out >= 0) {
-			int pct = (int)(out * 100 / last);
+		int pct = spend_pct(f);
+		if (pct >= 0) {
 			lv_bar_set_value(ui.spend_bar, pct > 100 ? 100 : pct, LV_ANIM_OFF);
 			lv_obj_set_style_bg_color(ui.spend_bar, pct > 100 ? C_WARN : C_ACCENT, LV_PART_INDICATOR);
 			lv_label_set_text_fmt(ui.spend_pct, "%d%% of last month", pct);
@@ -1582,45 +2580,16 @@ static void refresh_tiles(void)
 
 	const cJSON *l = doc(SRC_LOTTO);
 	if (l) {
-		/* "sob 22:00 · 8 mln zł (Plus 1 mln zł)": the prize big, then when and the Plus prize */
-		strlcpy(buf, jstr(l, "next_lotto"), sizeof buf);
-		char *prize = strstr(buf, " · "), *plus = strstr(buf, " (");
-		if (plus) {
-			*plus = '\0';
-			plus += 2;
-			plus[strcspn(plus, ")")] = '\0';
-		}
-		if (prize) {
-			*prize = '\0';
-			prize += strlen(" · ");
-		}
-		set(ui.lotto_prize, prize ? prize : buf);
-		char line[224];
-		snprintf(line, sizeof line, "%s%s%s", prize ? buf : "", prize && plus ? " · " : "", plus ? plus : "");
-		set(ui.lotto_when, line);
-		snprintf(line, sizeof line, "Eurojackpot %s", jstr(l, "next_euro"));
-		set(ui.lotto_euro, line);
-		snprintf(line, sizeof line, "Last draw %s", jstr(l, "last_draw"));
-		set(ui.lotto_last, line);
-	}
-	/* Alerts: notifications.json {"items":[{"when","level","text"}...]}, newest first, last 24 h */
-	const cJSON *al = doc(SRC_ALERTS);
-	int n_alerts = al ? cJSON_GetArraySize(cJSON_GetObjectItem(al, "items")) : 0;
-	if (n_alerts > 0) {
-		int worst = 0; /* 0 info, 1 warn, 2 bad */
-		const cJSON *it;
-		cJSON_ArrayForEach(it, cJSON_GetObjectItem(al, "items"))
-		{
-			const char *lv = jstr(it, "level");
-			worst = strcmp(lv, "bad") == 0 ? 2 : (strcmp(lv, "warn") == 0 && worst < 1 ? 1 : worst);
-		}
-		const cJSON *first = cJSON_GetArrayItem(cJSON_GetObjectItem(al, "items"), 0);
-		snprintf(buf, sizeof buf, "%d alert%s · %s", n_alerts, n_alerts == 1 ? "" : "s", jstr(first, "text"));
-		set(ui.alerts, buf);
-		set_dot(ui.alerts_dot, worst == 2 ? C_BAD : worst == 1 ? C_WARN : C_ACCENT);
-		lv_obj_remove_flag(lv_obj_get_parent(ui.alerts), LV_OBJ_FLAG_HIDDEN);
-	} else if (ui.alerts) {
-		lv_obj_add_flag(lv_obj_get_parent(ui.alerts), LV_OBJ_FLAG_HIDDEN);
+		/* the prize big, then when and the Plus prize */
+		char when[48], prize[64], plus[48];
+		lotto_text(l, when, sizeof when, prize, sizeof prize, plus, sizeof plus);
+		set(ui.lotto_prize, prize);
+		snprintf(buf, sizeof buf, "%s%s%s", when, *when && *plus ? " · " : "", plus);
+		set(ui.lotto_when, buf);
+		snprintf(buf, sizeof buf, "Eurojackpot %s", jstr(l, "next_euro"));
+		set(ui.lotto_euro, buf);
+		snprintf(buf, sizeof buf, "Last draw %s", jstr(l, "last_draw"));
+		set(ui.lotto_last, buf);
 	}
 	const cJSON *r = doc(SRC_RECEIPTS);
 	if (r) {
@@ -1646,51 +2615,24 @@ static void refresh_tiles(void)
 		lv_label_set_text(ui.song_meta[i], i < n ? buf : "");
 	}
 	free(songs);
+}
 
-	/* Meals pill: the next meal still to eat, today or on the next catering day; the menu is in its details.
-	 * A meal before one marked as eaten was skipped or not marked: it is not "next" any more. */
-	const cJSON *d = doc(SRC_DIET), *day, *next = NULL, *next_day = NULL;
-	cJSON_ArrayForEach(day, cJSON_GetObjectItem(d, "days"))
-	{
-		if (next || !cJSON_IsTrue(cJSON_GetObjectItem(day, "catering"))) {
-			continue;
-		}
-		const cJSON *m;
-		cJSON_ArrayForEach(m, cJSON_GetObjectItem(day, "meals"))
-		{
-			if (strcmp(jstr(m, "status"), "done") == 0) {
-				next = NULL;
-			} else if (!next) {
-				next = m;
-			}
-		}
-		next_day = next ? day : NULL;
-	}
-	if (!d) {
-		set(ui.meals, "Meals · no menu");
-		set_dot(ui.meals_dot, C_MUTED);
-	} else if (!next) {
-		set(ui.meals, "Meals · all eaten");
-		set_dot(ui.meals_dot, C_OK);
-	} else {
-		const char *st = jstr(next, "status");
-		bool today = cJSON_IsTrue(cJSON_GetObjectItem(next_day, "today"));
-		snprintf(buf, sizeof buf, "Meals · %s%s%s %s%s", today ? "" : jstr(next_day, "date"), today ? "" : " ",
-		         jstr(next, "time"), jstr(next, "meal"), strcmp(st, "due") == 0 ? " · now" : "");
-		set(ui.meals, buf);
-		set_dot(ui.meals_dot, meal_color(st));
+static void refresh_tiles(void)
+{
+	refresh_shared();
+	switch (s_view) {
+	case VIEW_BOARD: board_fill(); break;
+	case VIEW_WORDS: words_fill(); break;
+	default: refresh_bento(); break;
 	}
 }
 
 /* ======================= clock, rotation, remote ======================= */
 
-static void apply_rotation(int deg)
+/* Build the screen again (new rotation or view) and reopen the details that were open */
+static void rebuild(void)
 {
-	static const lv_display_rotation_t rot[] = {LV_DISPLAY_ROTATION_0, LV_DISPLAY_ROTATION_90,
-	                                            LV_DISPLAY_ROTATION_180, LV_DISPLAY_ROTATION_270};
 	detail_t open = s_detail;
-	s_rot = deg;
-	lv_display_set_rotation(s_disp, rot[deg / 90]);
 	build();
 	refresh_tiles();
 	if (open != DET_NONE) {
@@ -1698,10 +2640,42 @@ static void apply_rotation(int deg)
 		open_detail(open);
 		s_talk_auto = opened_itself;
 	}
+}
+
+static void apply_rotation(int deg)
+{
+	static const lv_display_rotation_t rot[] = {LV_DISPLAY_ROTATION_0, LV_DISPLAY_ROTATION_90,
+	                                            LV_DISPLAY_ROTATION_180, LV_DISPLAY_ROTATION_270};
+	s_rot = deg;
+	lv_display_set_rotation(s_disp, rot[deg / 90]);
+	rebuild();
 	ESP_LOGI(TAG, "screen rotated to %d°", deg);
 }
 
-/* On battery the backlight goes off after SCREEN_OFF_SECONDS without a touch. The display itself keeps running, so
+static void set_view(view_t v)
+{
+	if (v == s_view || v >= VIEW_COUNT) {
+		return;
+	}
+	s_view = v;
+	s_set.view = v;
+	settings_save();
+	rebuild();
+	ESP_LOGI(TAG, "view: %s", VIEW_NAME[v]);
+}
+
+static void view_async(void *v)
+{
+	set_view((view_t)(intptr_t)v);
+}
+
+/* The pressed pill is deleted by the rebuild: switch after this event */
+static void view_clicked(lv_event_t *e)
+{
+	lv_async_call(view_async, lv_event_get_user_data(e));
+}
+
+/* On battery the backlight goes off after the minutes set in Settings without a touch. The display itself keeps running, so
  * a tap brings the picture back at once. Not on power, nor while the camera is watched (its red warning must be
  * seen), someone talks or the practice screen is open; those also bring the light back. LVGL task only. */
 static volatile bool s_dark;
@@ -1712,7 +2686,7 @@ static void screen_dark(bool dark, const char *why)
 	if (dark == s_dark) {
 		return;
 	}
-	int lit = s_lit > 0 ? s_lit : BRIGHTNESS_DAY;
+	int lit = s_lit > 0 ? s_lit : s_set.day;
 	if (!dark) {
 		power_screen_dark(false); /* full speed before the light: see power.c */
 	}
@@ -1737,8 +2711,8 @@ static void screen_off_update(void)
 	if (why) {
 		s_needed_at = lv_tick_get();
 		screen_dark(false, why);
-	} else if (!s_dark && lv_tick_elaps(s_needed_at) > SCREEN_OFF_SECONDS * 1000 &&
-	           lv_display_get_inactive_time(s_disp) > SCREEN_OFF_SECONDS * 1000) {
+	} else if (!s_dark && s_set.off_min && lv_tick_elaps(s_needed_at) > s_set.off_min * 60000u &&
+	           lv_display_get_inactive_time(s_disp) > s_set.off_min * 60000u) {
 		screen_dark(true, "not used");
 	}
 }
@@ -1765,11 +2739,24 @@ static void tick(lv_timer_t *t)
 		s_scroll_req = -1;
 	}
 
+	if (s_view_req >= 0) {
+		view_t v = (view_t)s_view_req;
+		s_view_req = -1;
+		set_view(v);
+	}
+	if (s_view == VIEW_BOARD) {
+		board_tick();
+	} else if (s_view == VIEW_WORDS) {
+		words_tick();
+	}
+
 	struct tm tm;
 	if (time_ok(&tm)) {
-		lv_label_set_text_fmt(ui.clock, "%02d:%02d", tm.tm_hour, tm.tm_min);
-		lv_label_set_text_fmt(ui.date, "%s, %d %s", DAYS[tm.tm_wday], tm.tm_mday, MONTHS[tm.tm_mon]);
-		int want_b = (tm.tm_hour >= NIGHT_FROM_HOUR || tm.tm_hour < NIGHT_TO_HOUR) ? BRIGHTNESS_NIGHT : BRIGHTNESS_DAY;
+		if (ui.clock) {
+			lv_label_set_text_fmt(ui.clock, "%02d:%02d", tm.tm_hour, tm.tm_min);
+			lv_label_set_text_fmt(ui.date, "%s, %d %s", DAYS[tm.tm_wday], tm.tm_mday, MONTHS[tm.tm_mon]);
+		}
+		int want_b = is_night(tm.tm_hour) ? s_set.night : s_set.day;
 		s_lit = want_b;
 		if (want_b != s_brightness && !s_dark) {
 			bsp_display_brightness_set(want_b);
@@ -1866,6 +2853,22 @@ void ui_scroll_to(int y)
 	s_scroll_req = y < 0 ? 0 : y;
 }
 
+bool ui_set_view(const char *name)
+{
+	for (int v = 0; v < VIEW_COUNT; v++) {
+		if (strcasecmp(name, VIEW_NAME[v]) == 0) {
+			s_view_req = v;
+			return true;
+		}
+	}
+	return false;
+}
+
+const char *ui_view_name(void)
+{
+	return VIEW_NAME[s_view];
+}
+
 void ui_force_rotation(int deg)
 {
 	s_forced = deg;
@@ -1908,6 +2911,12 @@ void ui_init(lv_display_t *disp, homepi_docs_t *docs)
 		lv_indev_set_read_cb(touch, touch_read);
 	}
 
+	settings_load();
+	theme_apply(s_set.theme);
+	s_view = (view_t)s_set.view;
+	if (s_set.rot >= 0) { /* "Stay as now" in Settings */
+		s_forced = s_rot = s_set.rot;
+	}
 	apply_rotation(s_rot);
 	cam_warning_build();
 	lv_timer_create(tick, 500, NULL);

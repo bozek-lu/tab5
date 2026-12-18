@@ -124,12 +124,12 @@ static esp_err_t info_get(httpd_req_t *req)
 	}
 	snprintf(out, 1024,
 	         "tab5 %s (built %s %s)\npartition %s%s\nuptime %lld s\nheap free %u, internal %u, largest internal %u\n"
-	         "wifi rssi %d dBm\nrotation %d deg%s\nota %s\n",
+	         "wifi rssi %d dBm\nrotation %d deg%s\nview %s\nota %s\n",
 	         app->version, app->date, app->time, part->label,
 	         state == ESP_OTA_IMG_PENDING_VERIFY ? " (pending verify)" : "", esp_timer_get_time() / 1000000,
 	         (unsigned)esp_get_free_heap_size(), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
 	         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), rssi, ui_rotation_deg(),
-	         ui_rotation_forced() ? " (forced)" : " (auto)", strlen(creds_ota_token()) ? "enabled" : "off (no OTA_TOKEN)");
+	         ui_rotation_forced() ? " (forced)" : " (auto)", ui_view_name(), strlen(creds_ota_token()) ? "enabled" : "off (no OTA_TOKEN)");
 	size_t n = strlen(out);
 	batt_info_t b = battery_info();
 	char bt[64];
@@ -364,6 +364,7 @@ static esp_err_t status_json_get(httpd_req_t *req)
 	cJSON_AddNumberToObject(j, "uptime_s", (double)(esp_timer_get_time() / 1000000));
 	cJSON_AddNumberToObject(j, "rssi", rssi);
 	cJSON_AddNumberToObject(j, "rotation", ui_rotation_deg());
+	cJSON_AddStringToObject(j, "view", ui_view_name());
 	cJSON_AddNumberToObject(j, "heap_internal", heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
 	cJSON *bj = cJSON_AddObjectToObject(j, "battery");
 	cJSON_AddStringToObject(bj, "state", bstate[b.state]);
@@ -702,6 +703,17 @@ static esp_err_t rotate_post(httpd_req_t *req)
 	return send_text(req, "ok\n");
 }
 
+static esp_err_t view_post(httpd_req_t *req)
+{
+	char raw[16] = "";
+	query_int(req, "name", -1, raw, sizeof raw);
+	if (!ui_set_view(raw)) {
+		httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "name=bento|board|words");
+		return ESP_FAIL;
+	}
+	return send_text(req, "ok\n");
+}
+
 static esp_err_t ota_post(httpd_req_t *req)
 {
 	char token[80] = "";
@@ -801,6 +813,7 @@ esp_err_t remote_start(void)
 		{.uri = "/update", .method = HTTP_POST, .handler = update_post},
 		{.uri = "/scroll", .method = HTTP_POST, .handler = scroll_post},
 		{.uri = "/rotate", .method = HTTP_POST, .handler = rotate_post},
+		{.uri = "/view", .method = HTTP_POST, .handler = view_post},
 		{.uri = "/talk/connect", .method = HTTP_POST, .handler = talk_post},
 		{.uri = "/ota", .method = HTTP_POST, .handler = ota_post},
 		{.uri = "/sd/format", .method = HTTP_POST, .handler = sd_format_post},
@@ -809,6 +822,6 @@ esp_err_t remote_start(void)
 	for (size_t i = 0; i < sizeof uris / sizeof uris[0]; i++) {
 		httpd_register_uri_handler(server, &uris[i]);
 	}
-	ESP_LOGI(TAG, "web server on port 80 (/, /log, /screenshot, /camera, /scroll, /rotate, /ota, /sd)");
+	ESP_LOGI(TAG, "web server on port 80 (/, /log, /screenshot, /camera, /scroll, /rotate, /view, /ota, /sd)");
 	return ESP_OK;
 }

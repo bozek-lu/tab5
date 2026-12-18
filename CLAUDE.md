@@ -33,7 +33,11 @@ since a broken push reaches the device (a build that cannot get online rolls bac
 - `wifi.c`: station mode through the ESP32-C6 (`esp_wifi_remote` + `esp_hosted` 1.4.x over SDIO);
   functions are `tab5_wifi_*` because esp_hosted already exports `wifi_start`
 - `homepi.c`: fetches every source into whole cJSON documents (`homepi_docs_t`), strips emoji
-- `ui.c`: tiles, layouts for landscape/portrait, details panels, rotation, camera lock panel and red warning; after `docs/home.png`
+- `ui.c`: three dashboard views over the same data, switched by pills at the bottom, in Settings or `POST /view`:
+  Bento (tiles), Board (what comes next, soonest first) and Words (sentences in one span group, coloured parts
+  open details). Settings (gear / "homepi" in the header, NVS key `ui/set`, touch only): view, colours (`g_pal`,
+  `ui_kit.h`), rotation lock, brightness, night hours, screen off, Talk. Also details panels, rotation, camera
+  lock panel and red warning
 - `remote.c`: web server (info, log, screenshot, camera, scroll, rotate, OTA); `orient.c`: BMI270 orientation
 - `sdcard.c`: microSD mount after Wi-Fi (shares the SD host with the C6: card slot 0, C6 slot 1)
 - `camera.c`: front camera through esp_video (V4L2), opened only while watched, turned with the PPA to the screen
@@ -46,7 +50,7 @@ since a broken push reaches the device (a build that cannot get online rolls bac
 - `power.c`: Wi-Fi max power save, off while the camera or talk is in use. Processor at 360 MHz while the screen is
   lit: at 180 the display underruns ("can't fetch data from external memory fast enough" on serial) and the panel goes to one
   colour. With the backlight off it runs at 180; go back to 360 before switching the light on (`screen_dark()` in ui.c)
-- Screen off (ui.c `screen_off_update()`): on battery the backlight goes off after `SCREEN_OFF_SECONDS` without a touch, never
+- Screen off (ui.c `screen_off_update()`): on battery the backlight goes off after the time in Settings (default `SCREEN_OFF_SECONDS`) without a touch, never
   while the camera is watched (the red warning must be seen), during talk or practice. The tap that wakes it presses nothing
 - `talk.c`: walkie-talkie with a browser through homepi (TCP :8099 to raspberry-projects `server/tab5/talk.py`, opened on
   `POST /talk/connect` or when Talk is pressed). Half duplex, ES8388 out / ES7210 in at 16 kHz. `talk_press()` is the only thing

@@ -1,6 +1,8 @@
 /*
- * Dashboard UI: scrolling page of tiles that follows the device's orientation (landscape 1280x720
- * or portrait 720x1280). Tapping a tile opens a details panel. Design after docs/home.png.
+ * Dashboard UI that follows the device's orientation (landscape 1280x720 or portrait 720x1280), in three
+ * views over the same data: Bento (tiles), Board (what comes next) and Words (sentences). Settings open from
+ * "homepi" in the header.
+ * Tapping a tile, topic or coloured phrase opens a details panel.
  */
 #pragma once
 
@@ -26,7 +28,10 @@ void ui_scroll_by(int dy);
 /* What the screen shows, for screenshots: the red camera warning while it covers the screen */
 lv_obj_t *ui_shown_object(void);
 void ui_force_rotation(int deg); /* -1: follow the motion sensor */
+/* Dashboard view by name: "bento", "board" or "words" (any case); false for an unknown name */
+bool ui_set_view(const char *name);
+const char *ui_view_name(void);
 int ui_rotation_deg(void);
-/* The backlight is off to save the battery (see SCREEN_OFF_SECONDS); any task */
+/* The backlight is off to save the battery (Settings: screen off on battery); any task */
 bool ui_screen_dark(void);
 bool ui_rotation_forced(void);
