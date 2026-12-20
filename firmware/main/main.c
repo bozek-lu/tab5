@@ -19,6 +19,7 @@
 #include "battery.h"
 #include "power.h"
 #include "practice.h"
+#include "crash.h"
 #include "events.h"
 #include "esp_app_desc.h"
 #include "nvs.h"
@@ -85,6 +86,7 @@ static void homepi_task(void *arg)
 			server = remote_start() == ESP_OK;
 			sdcard_start(); /* after Wi-Fi: both use the SD host (C6 on slot 1, card on slot 0) */
 			events_sd_ready();
+			crash_sd_ready();
 		}
 		check_new_build(server);
 		/* The dashboard is covered during practice: leave memory and Wi-Fi to the piano */
@@ -140,13 +142,7 @@ static void screen_watch_task(void *arg)
 /* "started" event, or "updated" when the version changed since the last start */
 static void log_boot_event(void)
 {
-	static const char *const REASONS[] = {
-		[ESP_RST_POWERON] = "power on", [ESP_RST_SW] = "restart", [ESP_RST_PANIC] = "crash",
-		[ESP_RST_INT_WDT] = "watchdog", [ESP_RST_TASK_WDT] = "watchdog", [ESP_RST_WDT] = "watchdog",
-		[ESP_RST_BROWNOUT] = "power dip", [ESP_RST_DEEPSLEEP] = "wake-up",
-	};
-	esp_reset_reason_t r = esp_reset_reason();
-	const char *why = (size_t)r < sizeof REASONS / sizeof REASONS[0] && REASONS[r] ? REASONS[r] : "unknown reason";
+	const char *why = crash_summary(); /* e.g. "hardware watchdog after 2 h 5 min up" */
 	const char *ver = esp_app_get_description()->version;
 	char old[32] = "", failed[100] = "";
 	nvs_handle_t h;
@@ -166,15 +162,16 @@ static void log_boot_event(void)
 	} else if (old[0] && strcmp(old, ver) != 0) {
 		events_add("updated", "Firmware %s (was %s)", ver, old);
 	} else {
-		events_add(r == ESP_RST_PANIC || r == ESP_RST_INT_WDT || r == ESP_RST_TASK_WDT || r == ESP_RST_WDT
-		               ? "crash"
-		               : "started",
-		           "Started (%s), firmware %s", why, ver);
+		events_add(crash_happened() ? "crash" : "started", "Started (%s), firmware %s", why, ver);
+	}
+	if (crash_happened()) {
+		crash_set_event(events_last()); /* the report on the SD card gets the same number */
 	}
 }
 
 void app_main(void)
 {
+	crash_init(); /* before anything logs: takes what the previous start left in LP memory */
 	remote_log_init();
 	heap_caps_register_failed_alloc_callback(alloc_failed);
 	power_init();

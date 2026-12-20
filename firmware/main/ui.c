@@ -19,6 +19,7 @@
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "nvs.h"
+#include "stats.h"
 #include "battery.h"
 #include "power.h"
 #include "talk.h"
@@ -58,12 +59,14 @@ typedef enum {
 } detail_t;
 
 /* Three dashboards over the same data, switched with the pills at the bottom, in Settings or with POST /view */
-typedef enum { VIEW_BENTO, VIEW_BOARD, VIEW_WORDS, VIEW_COUNT } view_t;
-static const char *const VIEW_NAME[VIEW_COUNT] = {"Bento", "Board", "Words"};
+typedef enum { VIEW_BENTO, VIEW_TERM, VIEW_WORDS, VIEW_COUNT } view_t;
+static const char *const VIEW_NAME[VIEW_COUNT] = {"Bento", "Term", "Words"};
 static view_t s_view = VIEW_BENTO;
 static volatile int s_view_req = -1; /* from POST /view, applied by tick() */
+static volatile int s_size_req = -1; /* POST /view?size=: 1 Living room, 0 Normal */
 static void view_clicked(lv_event_t *e);
 static void set_view(view_t v);
+static bool diet_shown(void); /* Settings: diet and meals shown */
 static void rebuild(void);
 
 static lv_display_t *s_disp;
@@ -147,26 +150,37 @@ static lv_obj_t *row(lv_obj_t *parent, int gap)
 }
 
 /* Rounded pill: optional coloured dot + text. Clickable when detail != DET_NONE. Returns the label. */
+/* A pill (dot + label) in the look of the view: rounded panels in Bento, flat square-dotted fixed-width text in
+ * Term, bare text in Words. Returns the label. */
 static lv_obj_t *pill(lv_obj_t *parent, int height, lv_obj_t **dot_out, detail_t detail)
 {
+	bool term = s_view == VIEW_TERM, words = s_view == VIEW_WORDS;
 	lv_obj_t *p = row(parent, 8);
-	lv_obj_set_height(p, height);
-	lv_obj_set_style_pad_hor(p, 16, 0);
-	lv_obj_set_style_radius(p, height / 2, 0);
+	lv_obj_set_height(p, term ? height - 6 : height);
+	lv_obj_set_style_pad_hor(p, term ? 10 : words ? 12 : 16, 0);
+	lv_obj_set_style_radius(p, term ? 4 : height / 2, 0);
 	lv_obj_set_style_bg_color(p, C_PANEL2, 0);
-	lv_obj_set_style_bg_color(p, C_LINE, LV_STATE_PRESSED);
-	lv_obj_set_style_bg_opa(p, LV_OPA_COVER, 0);
+	lv_obj_set_style_bg_color(p, term ? C_PANEL2 : C_LINE, LV_STATE_PRESSED);
+	lv_obj_set_style_bg_opa(p, term || words ? LV_OPA_TRANSP : LV_OPA_COVER, 0);
+	lv_obj_set_style_bg_opa(p, LV_OPA_COVER, LV_STATE_PRESSED);
 	lv_obj_set_style_border_color(p, C_LINE, 0);
-	lv_obj_set_style_border_width(p, 1, 0);
+	lv_obj_set_style_border_width(p, term || words ? 0 : 1, 0);
 	if (detail != DET_NONE) {
 		lv_obj_add_flag(p, LV_OBJ_FLAG_CLICKABLE);
 		lv_obj_add_event_cb(p, tile_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)detail);
 	}
 	if (dot_out) {
-		lv_obj_t *dot = box(p, 0, 0, 10, 10, C_MUTED, LV_RADIUS_CIRCLE);
+		lv_obj_t *dot = box(p, 0, 0, term ? 10 : words ? 8 : 10, term ? 10 : words ? 8 : 10, C_MUTED,
+		                    term ? 2 : LV_RADIUS_CIRCLE);
 		*dot_out = dot;
 	}
-	lv_obj_t *l = text(p, font_17, C_TEXT, 0, 0, "…");
+	const lv_font_t *f = term ? font_mono_20 : font_17;
+	lv_obj_t *l = text(p, f, words ? C_MUTED : C_TEXT, 0, 0, "…");
+	if (term || words) { /* one line; long texts end in "…" instead of pushing the rest off the screen */
+		lv_obj_set_style_max_width(l, term ? 216 : 320, 0);
+		lv_obj_set_height(l, lv_font_get_line_height(f));
+		lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
+	}
 	return l;
 }
 
@@ -329,9 +343,11 @@ static bool s_compact_header;
 static void build_header(int W)
 {
 	s_compact_header = W < lv_display_get_vertical_resolution(s_disp);
-	lv_obj_t *hdr = box(lv_screen_active(), 0, 0, W, HEADER_H, C_PANEL, 0);
-	lv_obj_set_style_border_color(hdr, C_LINE, 0);
-	lv_obj_set_style_border_width(hdr, 1, 0);
+	bool term = s_view == VIEW_TERM, words = s_view == VIEW_WORDS;
+	/* Bento: a panel; Term: a status line with an accent rule; Words: the page itself with a hairline */
+	lv_obj_t *hdr = box(lv_screen_active(), 0, 0, W, HEADER_H, words ? C_BG : C_PANEL, 0);
+	lv_obj_set_style_border_color(hdr, term ? C_ACCENT : C_LINE, 0);
+	lv_obj_set_style_border_width(hdr, term ? 2 : 1, 0);
 	lv_obj_set_style_border_side(hdr, LV_BORDER_SIDE_BOTTOM, 0);
 	lv_obj_t *left = row(hdr, 14);
 	lv_obj_align(left, LV_ALIGN_LEFT_MID, MARGIN, 0);
@@ -346,13 +362,19 @@ static void build_header(int W)
 	lv_obj_add_event_cb(st, tile_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)DET_SETTINGS);
 	lv_obj_set_ext_click_area(st, 12);
 	text(st, font_gear, C_MUTED, 0, 0, "⚙");
-	if (!s_compact_header) {
-		text(st, font_22, C_TEXT, 0, 0, "homepi");
+	if (term) { /* a shell prompt */
+		lv_obj_t *pr = text(st, font_mono_20, C_OK, 0, 0, s_compact_header ? "~$" : "tab5@homepi:~$");
+		lv_label_set_recolor(pr, true);
+	} else if (!s_compact_header) {
+		text(st, words ? font_20 : font_22, words ? C_MUTED : C_TEXT, 0, 0, "homepi");
 	}
 	ui.containers = pill(left, 40, &ui.containers_dot, DET_PI);
 	ui.updated = text(left, font_15, C_MUTED, 0, 0, "");
-	if (s_compact_header) {
+	if (s_compact_header || term) { /* Term: the fixed-width text is wider; the pi box has the news */
 		lv_obj_add_flag(ui.updated, LV_OBJ_FLAG_HIDDEN);
+	}
+	if (s_compact_header && term) {
+		lv_obj_add_flag(lv_obj_get_parent(ui.containers), LV_OBJ_FLAG_HIDDEN);
 	}
 	lv_obj_t *right = row(hdr, 10);
 	lv_obj_align(right, LV_ALIGN_RIGHT_MID, -MARGIN, 0);
@@ -490,21 +512,41 @@ static void build_home(lv_obj_t *p, int x, int y, int w, int h)
 
 static lv_obj_t *build_pills(lv_obj_t *p, int x, int y, int w)
 {
-	lv_obj_t *r = row(p, 12);
+	bool term = s_view == VIEW_TERM, words = s_view == VIEW_WORDS;
+	lv_obj_t *r = row(p, term ? 6 : 12);
 	lv_obj_set_pos(r, x, y);
 	lv_obj_set_width(r, w);
 	lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW_WRAP);
-	lv_obj_set_style_pad_row(r, 12, 0);
+	lv_obj_set_style_pad_row(r, term ? 6 : 12, 0);
+	if (term) { /* a tmux status bar along the bottom edge: full width, accent rule on top */
+		lv_obj_set_width(r, w + 2 * MARGIN);
+		lv_obj_set_height(r, LV_SIZE_CONTENT);
+		lv_obj_align(r, LV_ALIGN_BOTTOM_LEFT, -MARGIN, 0);
+		lv_obj_set_style_pad_hor(r, MARGIN - 8, 0);
+		lv_obj_set_style_pad_ver(r, 8, 0);
+		lv_obj_set_style_bg_color(r, C_PANEL, 0);
+		lv_obj_set_style_bg_opa(r, LV_OPA_COVER, 0);
+		lv_obj_set_style_border_color(r, C_ACCENT, 0);
+		lv_obj_set_style_border_width(r, 2, 0);
+		lv_obj_set_style_border_side(r, LV_BORDER_SIDE_TOP, 0);
+	} else if (words) { /* centred under the text, like links at the foot of a page */
+		lv_obj_set_flex_align(r, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+	}
 	/* the view switch first, so it is always on the first line; kept together */
-	lv_obj_t *sw = row(r, 6);
+	lv_obj_t *sw = row(r, term ? 2 : 6);
+	static const char *const TERM_NAME[VIEW_COUNT] = {"0:bento", "1:term", "2:words"};
 	for (int v = 0; v < VIEW_COUNT; v++) {
 		lv_obj_t *l = pill(sw, 46, NULL, DET_NONE);
 		lv_obj_t *p = lv_obj_get_parent(l);
-		lv_label_set_text(l, VIEW_NAME[v]);
+		lv_label_set_text(l, term ? TERM_NAME[v] : VIEW_NAME[v]);
 		lv_obj_add_flag(p, LV_OBJ_FLAG_CLICKABLE);
 		lv_obj_add_event_cb(p, view_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)v);
-		if (v == (int)s_view) {
+		if (v == (int)s_view && words) { /* the current view: accent text, underlined */
+			lv_obj_set_style_text_color(l, C_ACCENT, 0);
+			lv_obj_set_style_text_decor(l, LV_TEXT_DECOR_UNDERLINE, 0);
+		} else if (v == (int)s_view) {
 			lv_obj_set_style_bg_color(p, C_ACCENT, 0);
+			lv_obj_set_style_bg_opa(p, LV_OPA_COVER, 0);
 			lv_obj_set_style_border_color(p, C_ACCENT, 0);
 			lv_obj_set_style_text_color(l, C_ON_ACCENT, 0);
 		}
@@ -513,17 +555,24 @@ static lv_obj_t *build_pills(lv_obj_t *p, int x, int y, int w)
 	ui.alerts = pill(r, 46, &ui.alerts_dot, DET_ALERTS);
 	lv_obj_add_flag(lv_obj_get_parent(ui.alerts), LV_OBJ_FLAG_HIDDEN);
 	/* the next meal; the whole menu is in its details */
-	ui.meals = pill(r, 46, &ui.meals_dot, DET_DIET);
-	lv_label_set_text(ui.meals, "Meals");
+	if (diet_shown()) {
+		ui.meals = pill(r, 46, &ui.meals_dot, DET_DIET);
+		lv_label_set_text(ui.meals, "Meals");
+	}
 	ui.talk = pill(r, 46, &ui.talk_dot, DET_TALK);
 	lv_label_set_text(ui.talk, "Talk");
+	if (term) { /* a separator after the windows, as in tmux */
+		text(r, font_mono_20, C_LINE, 0, 0, "│");
+	}
 	if (s_view != VIEW_BENTO) { /* Bento has it on the piano tile */
 		lv_obj_t *pr = pill(r, 46, NULL, DET_NONE);
 		lv_label_set_text(pr, "Practice");
 		lv_obj_add_flag(lv_obj_get_parent(pr), LV_OBJ_FLAG_CLICKABLE);
 		lv_obj_add_event_cb(lv_obj_get_parent(pr), practice_clicked, LV_EVENT_CLICKED, NULL);
 	}
-	ui.claude = pill(r, 46, NULL, DET_CLAUDE); /* lowest priority: last */
+	if (!term) { /* Term has Claude in its home box, and the bar stays one line */
+		ui.claude = pill(r, 46, NULL, DET_CLAUDE); /* lowest priority: last */
+	}
 	return r;
 }
 
@@ -1156,7 +1205,7 @@ static lv_obj_t *talk_small_button(lv_obj_t *parent, const char *label, int step
 
 static void set_if_changed(lv_obj_t *label, const char *s)
 {
-	if (strcmp(lv_label_get_text(label), s) != 0) {
+	if (label && strcmp(lv_label_get_text(label), s) != 0) {
 		lv_label_set_text(label, s);
 	}
 }
@@ -1370,14 +1419,14 @@ static void detail_sources(void)
 /* Opened from "homepi" in the header (the gear in portrait). Kept in NVS; only the touch screen changes them. */
 
 typedef enum { THEME_GRAPHITE, THEME_MIDNIGHT, THEME_PAPER, THEME_COUNT } theme_t;
-/* bg, panel, panel2, line, text, muted, accent, on_accent, ok, warn, bad, purple */
-static const uint32_t THEME_HEX[THEME_COUNT][12] = {
+/* bg, panel, panel2, line, text, muted, accent, on_accent, ok, warn, bad, purple, blue */
+static const uint32_t THEME_HEX[THEME_COUNT][13] = {
 	[THEME_GRAPHITE] = {0x151412, 0x211f1c, 0x2b2824, 0x3a3631, 0xf3ede4, 0xa39a8c, 0xf2a93b, 0x2b1c06, 0x8fd07f,
-	                    0xff8a4c, 0xff6b5e, 0xc39bff},
+	                    0xff8a4c, 0xff6b5e, 0xc39bff, 0x4cc2ff},
 	[THEME_MIDNIGHT] = {0x0e1420, 0x162033, 0x1d2940, 0x2a3a5a, 0xe8eefc, 0x8a9bbd, 0x5cb8ff, 0x06223a, 0x4fd18b,
-	                    0xffc24c, 0xff5d6c, 0xb48cff},
+	                    0xffc24c, 0xff5d6c, 0xb48cff, 0x8fe3ff},
 	[THEME_PAPER] = {0xf4efe6, 0xfbf8f2, 0xece5d8, 0xd9cfbf, 0x1f1b16, 0x6b6257, 0xc2410c, 0xffffff, 0x2f7d32,
-	                 0xb45309, 0xc62828, 0x7c4dbd},
+	                 0xb45309, 0xc62828, 0x7c4dbd, 0x1d6fb8},
 };
 palette_t g_pal;
 
@@ -1389,6 +1438,7 @@ static void theme_apply(int t)
 		.line = lv_color_hex(h[3]),   .text = lv_color_hex(h[4]),      .muted = lv_color_hex(h[5]),
 		.accent = lv_color_hex(h[6]), .on_accent = lv_color_hex(h[7]), .ok = lv_color_hex(h[8]),
 		.warn = lv_color_hex(h[9]),   .bad = lv_color_hex(h[10]),      .purple = lv_color_hex(h[11]),
+		.blue = lv_color_hex(h[12]),
 	};
 }
 
@@ -1396,8 +1446,10 @@ static void theme_apply(int t)
 static struct {
 	uint8_t version, view, theme, day, night, from, to, off_min; /* off_min 0: never */
 	int16_t rot;                                                /* -1: turn with the Tab5 */
-} s_set = {SETTINGS_VERSION, VIEW_BENTO, THEME_GRAPHITE, BRIGHTNESS_DAY, BRIGHTNESS_NIGHT,
-           NIGHT_FROM_HOUR,  NIGHT_TO_HOUR, SCREEN_OFF_SECONDS / 60, -1};
+	uint8_t diet;                                               /* 0: no meals anywhere (added later: */
+	uint8_t big;                                                /* 1: Living room text size */
+} s_set = {SETTINGS_VERSION, VIEW_BENTO, THEME_GRAPHITE, BRIGHTNESS_DAY, /* older blobs are a prefix) */
+           BRIGHTNESS_NIGHT, NIGHT_FROM_HOUR, NIGHT_TO_HOUR, SCREEN_OFF_SECONDS / 60, -1, 1, 0};
 
 static void settings_load(void)
 {
@@ -1408,8 +1460,8 @@ static void settings_load(void)
 	typeof(s_set) got;
 	size_t size = sizeof got;
 	uint8_t view;
-	if (nvs_get_blob(h, "set", &got, &size) == ESP_OK && size == sizeof got && got.version == SETTINGS_VERSION) {
-		s_set = got;
+	if (nvs_get_blob(h, "set", &got, &size) == ESP_OK && size <= sizeof got && got.version == SETTINGS_VERSION) {
+		memcpy(&s_set, &got, size); /* fields added since keep their defaults */
 	} else if (nvs_get_u8(h, "view", &view) == ESP_OK) { /* before Settings there was only the view */
 		s_set.view = view;
 	}
@@ -1429,6 +1481,11 @@ static void settings_save(void)
 	}
 }
 
+static bool diet_shown(void)
+{
+	return s_set.diet;
+}
+
 static bool is_night(int hour)
 {
 	return s_set.from > s_set.to ? hour >= s_set.from || hour < s_set.to : hour >= s_set.from && hour < s_set.to;
@@ -1439,8 +1496,8 @@ typedef struct {
 	int value;
 } opt_t;
 
-enum { SET_VIEW, SET_THEME, SET_ROT, SET_DAY, SET_NIGHT, SET_FROM, SET_TO, SET_OFF, SET_TALK, SET_N };
-static const opt_t OPT_VIEW[] = {{"Bento", VIEW_BENTO}, {"Board", VIEW_BOARD}, {"Words", VIEW_WORDS}};
+enum { SET_VIEW, SET_SIZE, SET_THEME, SET_DIET, SET_ROT, SET_DAY, SET_NIGHT, SET_FROM, SET_TO, SET_OFF, SET_TALK, SET_N };
+static const opt_t OPT_VIEW[] = {{"Bento", VIEW_BENTO}, {"Term", VIEW_TERM}, {"Words", VIEW_WORDS}};
 static const opt_t OPT_THEME[] = {{"Graphite", THEME_GRAPHITE}, {"Midnight", THEME_MIDNIGHT}, {"Paper", THEME_PAPER}};
 static const opt_t OPT_ROT[] = {{"With the Tab5", -1}, {"Stay as now", 1}};
 static const opt_t OPT_DAY[] = {{"50%", 50}, {"65%", 65}, {"80%", 80}, {"100%", 100}};
@@ -1449,6 +1506,8 @@ static const opt_t OPT_FROM[] = {{"21:00", 21}, {"22:00", 22}, {"23:00", 23}, {"
 static const opt_t OPT_TO[] = {{"6:00", 6}, {"7:00", 7}, {"8:00", 8}};
 static const opt_t OPT_OFF[] = {{"2 min", 2}, {"10 min", 10}, {"30 min", 30}, {"Never", 0}};
 static const opt_t OPT_TALK[] = {{"On", 0}, {"Do not disturb", 1}};
+static const opt_t OPT_DIET[] = {{"Show", 1}, {"Hide", 0}};
+static const opt_t OPT_SIZE[] = {{"Normal", 0}, {"Living room", 1}};
 static const struct {
 	const char *label;
 	const opt_t *opt;
@@ -1456,7 +1515,9 @@ static const struct {
 } SETTING[SET_N] = {
 #define OPTS(a) a, sizeof a / sizeof a[0]
 	[SET_VIEW] = {"View", OPTS(OPT_VIEW)},
+	[SET_SIZE] = {"Text size", OPTS(OPT_SIZE)},
 	[SET_THEME] = {"Colours", OPTS(OPT_THEME)},
+	[SET_DIET] = {"Diet and meals", OPTS(OPT_DIET)},
 	[SET_ROT] = {"Screen turns", OPTS(OPT_ROT)},
 	[SET_DAY] = {"Brightness by day", OPTS(OPT_DAY)},
 	[SET_NIGHT] = {"Brightness at night", OPTS(OPT_NIGHT)},
@@ -1472,6 +1533,8 @@ static int setting_value(int id)
 	switch (id) {
 	case SET_VIEW: return s_view;
 	case SET_THEME: return s_set.theme;
+	case SET_DIET: return s_set.diet;
+	case SET_SIZE: return s_set.big;
 	case SET_ROT: return s_set.rot < 0 ? -1 : 1;
 	case SET_DAY: return s_set.day;
 	case SET_NIGHT: return s_set.night;
@@ -1500,6 +1563,14 @@ static void setting_async(void *arg)
 	case SET_ROT:
 		s_set.rot = value < 0 ? -1 : s_rot;
 		s_forced = s_set.rot;
+		break;
+	case SET_DIET:
+		rebuilt = value != s_set.diet;
+		s_set.diet = value;
+		break;
+	case SET_SIZE:
+		rebuilt = value != s_set.big;
+		s_set.big = value;
 		break;
 	case SET_DAY: s_set.day = value; break;
 	case SET_NIGHT: s_set.night = value; break;
@@ -1553,6 +1624,7 @@ static void detail_settings(void)
 			lv_obj_add_event_cb(b, setting_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)(id * 16 + i));
 			if (SETTING[id].opt[i].value == cur) {
 				lv_obj_set_style_bg_color(b, C_ACCENT, 0);
+				lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0); /* Term and Words pills have no fill of their own */
 				lv_obj_set_style_border_color(b, C_ACCENT, 0);
 				lv_obj_set_style_text_color(l, C_ON_ACCENT, 0);
 			}
@@ -1563,6 +1635,324 @@ static void detail_settings(void)
 	snprintf(buf, sizeof buf, "%s, built %s %s", app->version, app->date, app->time);
 	d_kv("Firmware", buf);
 	d_text("Kept on the Tab5. Only its own touch screen changes them.", C_MUTED);
+}
+
+/* defined further down, with the text the views share */
+static void weather_text(const cJSON *s, char *temp, size_t ts, char *sub, size_t ss, char *rain_out, size_t rs);
+static const char *sky_english(const char *sky);
+static void english_day(const char *when, char *out, size_t size);
+static int spend_pct(const cJSON *f);
+static void lotto_text(const cJSON *l, char *when, size_t ws, char *prize, size_t ps, char *plus, size_t pls);
+static void uptime_text(const cJSON *s, char *buf, size_t size);
+static const cJSON *next_meal(const cJSON **day_out);
+static const char *meal_english(const char *meal);
+
+/* ======================= bar graphs and hero headers ======================= */
+
+/* Bar graph: up to GRAPH_MAX bars, newest on the right, empty values (< 0) as a thin line */
+#define GRAPH_MAX 48
+typedef struct {
+	float v[GRAPH_MAX], max;
+	int n;
+	lv_color_t color;
+} graph_t;
+
+static void graph_draw(lv_event_t *e)
+{
+	lv_obj_t *o = lv_event_get_target_obj(e);
+	graph_t *g = lv_obj_get_user_data(o);
+	lv_area_t a;
+	lv_obj_get_coords(o, &a);
+	int w = lv_area_get_width(&a), h = lv_area_get_height(&a), gap = 3;
+	if (g->n <= 0 || h <= 0) {
+		return;
+	}
+	int bw = (w + gap) / g->n - gap;
+	if (bw < 2) {
+		bw = 2;
+		gap = 1;
+	}
+	lv_draw_rect_dsc_t d;
+	lv_draw_rect_dsc_init(&d);
+	d.radius = 2;
+	int x = a.x2 + 1 - g->n * (bw + gap) + gap;
+	for (int i = 0; i < g->n; i++, x += bw + gap) {
+		lv_area_t r = {x, a.y2 - 1, x + bw - 1, a.y2};
+		d.bg_color = C_LINE;
+		if (g->v[i] >= 0) {
+			int bh = (int)(g->v[i] * h / g->max);
+			r.y1 = a.y2 + 1 - (bh < 3 ? 3 : bh > h ? h : bh);
+			d.bg_color = g->color;
+		}
+		lv_draw_rect(lv_event_get_layer(e), &d, &r);
+	}
+}
+
+static void graph_free(lv_event_t *e)
+{
+	lv_free(lv_obj_get_user_data(lv_event_get_target_obj(e)));
+}
+
+static lv_obj_t *graph_create(lv_obj_t *parent, lv_color_t color, float max)
+{
+	lv_obj_t *o = lv_obj_create(parent);
+	lv_obj_remove_style_all(o);
+	passive(o);
+	graph_t *g = lv_malloc_zeroed(sizeof *g);
+	g->color = color;
+	g->max = max;
+	g->n = HIST_SLOTS;
+	for (int i = 0; i < GRAPH_MAX; i++) g->v[i] = -1;
+	lv_obj_set_user_data(o, g);
+	lv_obj_add_event_cb(o, graph_draw, LV_EVENT_DRAW_MAIN, NULL);
+	lv_obj_add_event_cb(o, graph_free, LV_EVENT_DELETE, NULL);
+	return o;
+}
+
+static void graph_values(lv_obj_t *o, const float *v, int n)
+{
+	graph_t *g = lv_obj_get_user_data(o);
+	g->n = n > GRAPH_MAX ? GRAPH_MAX : n;
+	memcpy(g->v, v, g->n * sizeof v[0]);
+	lv_obj_invalidate(o);
+}
+
+static void graph_set(lv_obj_t *o, hist_t h)
+{
+	if (o) {
+		float v[HIST_SLOTS];
+		stats_history(h, v);
+		graph_values(o, v, HIST_SLOTS);
+	}
+}
+
+/* Hero: a card at the top of a details panel with its main figure large, a line under it, and room for
+ * meters and a graph. Returns the card. */
+static lv_obj_t *d_hero(const char *big, const char *unit, const char *sub, lv_color_t color)
+{
+	lv_obj_t *h = lv_obj_create(s_body);
+	lv_obj_remove_style_all(h);
+	passive(h);
+	lv_obj_set_size(h, lv_pct(100), LV_SIZE_CONTENT);
+	lv_obj_set_style_bg_color(h, C_PANEL2, 0);
+	lv_obj_set_style_bg_opa(h, LV_OPA_COVER, 0);
+	lv_obj_set_style_radius(h, 16, 0);
+	lv_obj_set_style_pad_hor(h, 24, 0);
+	lv_obj_set_style_pad_ver(h, 18, 0);
+	lv_obj_set_style_margin_bottom(h, 12, 0);
+	lv_obj_set_flex_flow(h, LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_style_pad_row(h, 8, 0);
+
+	lv_obj_t *r = row(h, 14);
+	lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
+	const lv_font_t *f = font_80;
+	lv_point_t size;
+	lv_text_get_size(&size, big, f, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+	if (size.x > lv_obj_get_content_width(s_body) - 260) {
+		f = font_44;
+	}
+	text(r, f, color, 0, 0, big);
+	if (unit && *unit) {
+		lv_obj_t *u = text(r, font_26, C_MUTED, 0, 0, unit);
+		lv_obj_set_style_pad_bottom(u, f == font_80 ? 14 : 6, 0);
+	}
+	if (sub && *sub) {
+		lv_obj_t *l = text(h, font_20, C_TEXT, 0, 0, sub);
+		lv_obj_set_width(l, lv_pct(100));
+		lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_WRAP);
+	}
+	return h;
+}
+
+/* A labelled meter in a hero: label, bar, value */
+static void d_meter(lv_obj_t *hero, const char *label, int pct, const char *value, lv_color_t color)
+{
+	lv_obj_t *r = row(hero, 14);
+	lv_obj_set_width(r, lv_pct(100));
+	lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+	lv_obj_t *l = text(r, font_17, C_MUTED, 0, 0, label);
+	lv_obj_set_width(l, 130);
+	lv_obj_t *b = lv_bar_create(r);
+	lv_obj_set_height(b, 14);
+	lv_obj_set_flex_grow(b, 1);
+	lv_bar_set_range(b, 0, 100);
+	lv_bar_set_value(b, pct < 0 ? 0 : pct > 100 ? 100 : pct, LV_ANIM_OFF);
+	lv_obj_set_style_bg_color(b, C_LINE, 0);
+	lv_obj_set_style_bg_color(b, color, LV_PART_INDICATOR);
+	lv_obj_set_style_radius(b, 7, 0);
+	lv_obj_set_style_radius(b, 7, LV_PART_INDICATOR);
+	passive(b);
+	lv_obj_t *v = text(r, font_17, C_TEXT, 0, 0, value);
+	lv_obj_set_width(v, 150);
+	lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_RIGHT, 0);
+}
+
+/* A graph in a hero, with a caption under it */
+static void d_graph(lv_obj_t *hero, const float *v, int n, float max, lv_color_t color, const char *caption)
+{
+	lv_obj_t *g = graph_create(hero, color, max);
+	lv_obj_set_size(g, lv_pct(100), 90);
+	lv_obj_set_style_margin_top(g, 6, 0);
+	graph_values(g, v, n);
+	text(hero, font_15, C_MUTED, 0, 0, caption);
+}
+
+/* "up 12 min", "up 3 h 05 min", "up 2 d 4 h" */
+static void tab5_uptime(int64_t s, char *out, size_t size)
+{
+	long d = (long)(s / 86400), h = (long)(s % 86400 / 3600), m = (long)(s % 3600 / 60);
+	if (d) snprintf(out, size, "up %ld d %ld h", d, h);
+	else if (h) snprintf(out, size, "up %ld h %02ld min", h, m);
+	else snprintf(out, size, "up %ld min", m);
+}
+
+static int pct_of(const char *s)
+{
+	return *s ? atoi(s) : -1; /* "87%" -> 87 */
+}
+
+/* The hero for each panel that has a main figure; the tables below stay as they were */
+static void detail_hero(detail_t d)
+{
+	char a[128], b[200], c[96];
+	const cJSON *s = doc(SRC_STATUS);
+	switch (d) {
+	case DET_WEATHER: {
+		if (!s) return;
+		char rain[24];
+		weather_text(s, a, sizeof a, b, sizeof b, rain, sizeof rain);
+		snprintf(c, sizeof c, "%s", sky_english(jstr(s, "weather_sky")));
+		lv_obj_t *h = d_hero(a, c, b, C_ACCENT);
+		const cJSON *fc = doc(SRC_FORECAST);
+		int i0 = forecast_now_index(fc);
+		if (i0 >= 0) {
+			const cJSON *hr = cJSON_GetObjectItem(fc, "hourly");
+			float v[24];
+			int n = 0, hn = cJSON_GetArraySize(cJSON_GetObjectItem(hr, "time"));
+			for (int i = i0; i < hn && n < 24; i++) v[n++] = arr_num(hr, "precipitation_probability", i);
+			d_graph(h, v, n, 100, C_BLUE, "chance of rain, next 24 hours");
+		}
+		break;
+	}
+	case DET_PI: {
+		if (!s) return;
+		const cJSON *q = doc(SRC_QUICK);
+		strlcpy(a, jstr(s, "containers"), sizeof a);
+		a[strcspn(a, " ")] = '\0';
+		char up[64];
+		uptime_text(s, up, sizeof up);
+		double t = jnum(s, "temp", 0);
+		snprintf(b, sizeof b, "%.0f °C · %s · %s free · power %s", t, up, jstr(s, "disk_free"), jstr(s, "power"));
+		int stopped = cJSON_GetArraySize(cJSON_GetObjectItem(s, "stopped"));
+		lv_obj_t *h = d_hero(a, "containers running", b, stopped ? C_BAD : C_OK);
+		if (q) {
+			snprintf(c, sizeof c, "%.0f %%", jnum(q, "cpu", 0));
+			d_meter(h, "Processor", (int)jnum(q, "cpu", 0), c, C_OK);
+			snprintf(c, sizeof c, "%.0f %%", jnum(q, "mem", 0));
+			d_meter(h, "Memory", (int)jnum(q, "mem", 0), c, C_ACCENT);
+		}
+		snprintf(c, sizeof c, "%.0f °C", t);
+		d_meter(h, "Temperature", (int)(t * 100 / 85), c, t < 60 ? C_OK : t < 70 ? C_WARN : C_BAD);
+		float v[HIST_SLOTS];
+		stats_history(HIST_PI_CPU, v);
+		d_graph(h, v, HIST_SLOTS, 100, C_OK, "processor, last 6 hours (as seen by the Tab5)");
+		break;
+	}
+	case DET_DEVICE: {
+		tab5_stats_t t = stats_tab5();
+		batt_info_t bi = battery_info();
+		snprintf(a, sizeof a, "%d%%", bi.percent < 0 ? 0 : bi.percent);
+		const char *state = bi.state == BATT_CHARGING ? "charging" : bi.state == BATT_FULL ? "on power" : "on battery";
+		char up[24];
+		tab5_uptime(t.uptime_s, up, sizeof up);
+		snprintf(b, sizeof b, "%d MHz · %s · Wi-Fi %d dBm", t.mhz, up, t.rssi);
+		if (t.chip_c > -100) {
+			snprintf(b + strlen(b), sizeof b - strlen(b), " · chip %.0f °C", t.chip_c);
+		}
+		lv_obj_t *h = d_hero(a, state, b, bi.percent >= 0 && bi.percent < 20 ? C_BAD : C_OK);
+		if (t.cpu >= 0) {
+			snprintf(c, sizeof c, "%d %%", t.cpu);
+			d_meter(h, "Processor", t.cpu, c, C_OK);
+		}
+		snprintf(c, sizeof c, "%u KB free", t.ram_free / 1024);
+		d_meter(h, "Internal RAM", (int)(t.ram_free * 100 / (512 * 1024)), c, t.ram_free < 60000 ? C_WARN : C_ACCENT);
+		float v[HIST_SLOTS];
+		stats_history(HIST_TAB5_BATT, v);
+		d_graph(h, v, HIST_SLOTS, 100, C_OK, "battery, last 6 hours");
+		break;
+	}
+	case DET_CLAUDE: {
+		if (!s) return;
+		lv_obj_t *h = d_hero(jstr(s, "claude_5h_left"), "of the session left", "", C_ACCENT);
+		int sp = pct_of(jstr(s, "claude_5h_left")), wp = pct_of(jstr(s, "claude_week_left"));
+		snprintf(c, sizeof c, "resets %s", jstr(s, "claude_5h_reset"));
+		d_meter(h, "Session", sp, c, C_ACCENT);
+		snprintf(c, sizeof c, "%s left", jstr(s, "claude_week_left"));
+		d_meter(h, "Week", wp, c, wp >= 0 && wp < 20 ? C_WARN : C_OK);
+		break;
+	}
+	case DET_BUDGET: {
+		const cJSON *f = doc(SRC_FINANCE);
+		if (!f) return;
+		int pct = spend_pct(f);
+		snprintf(b, sizeof b, "spent this month · %d%% of last month's %s · balance %s", pct, jstr(f, "last_month_out"),
+		         jstr(f, "balance"));
+		lv_obj_t *h = d_hero(jstr(f, "month_out"), "", b, C_ACCENT);
+		snprintf(c, sizeof c, "%d %%", pct);
+		d_meter(h, "Of last month", pct, c, pct > 100 ? C_WARN : C_ACCENT);
+		break;
+	}
+	case DET_LOTTO: {
+		const cJSON *l = doc(SRC_LOTTO);
+		if (!l) return;
+		char when[48], prize[64], plus[48];
+		lotto_text(l, when, sizeof when, prize, sizeof prize, plus, sizeof plus);
+		english_day(when, c, sizeof c);
+		snprintf(b, sizeof b, "next Lotto %s%s%s · Eurojackpot %s", c, *plus ? " · " : "", plus, jstr(l, "next_euro"));
+		d_hero(prize, "", b, C_ACCENT);
+		break;
+	}
+	case DET_PANDORA: {
+		if (!s) return;
+		snprintf(a, sizeof a, "%d", (int)jnum(s, "sent_today", 0));
+		snprintf(b, sizeof b, "bot %s · %d this week · %d reminder%s set", *jstr(s, "bot") ? jstr(s, "bot") : "ok",
+		         (int)jnum(s, "sent_week", 0), (int)jnum(s, "reminders", 0), (int)jnum(s, "reminders", 0) == 1 ? "" : "s");
+		d_hero(a, "messages sent today", b, C_ACCENT);
+		break;
+	}
+	case DET_DEVICES: {
+		const cJSON *dv = doc(SRC_DEVICES);
+		if (!dv) return;
+		strlcpy(a, jstr(dv, "count"), sizeof a);
+		a[strcspn(a, " ")] = '\0';
+		snprintf(b, sizeof b, "scanned %s", jstr(dv, "updated"));
+		d_hero(a, "devices on the LAN", b, C_ACCENT);
+		break;
+	}
+	case DET_PIANO: {
+		int n;
+		cJSON **songs = ui_songs(&n);
+		snprintf(a, sizeof a, "%d", n);
+		snprintf(b, sizeof b, "%s%s", n ? "newest: " : "", n ? jstr(songs[0], "title") : "No songs yet.");
+		free(songs);
+		d_hero(a, n == 1 ? "song" : "songs", b, C_ACCENT);
+		break;
+	}
+	case DET_DIET: {
+		const cJSON *day = NULL, *m = next_meal(&day);
+		if (!m) return;
+		snprintf(c, sizeof c, "%s%s%s", meal_english(jstr(m, "meal")),
+		         cJSON_IsTrue(cJSON_GetObjectItem(day, "today")) ? "" : ", ",
+		         cJSON_IsTrue(cJSON_GetObjectItem(day, "today")) ? "" : jstr(day, "date"));
+		snprintf(b, sizeof b, "%s", *jstr(m, "name") ? jstr(m, "name") : jstr(m, "meal"));
+		if (jnum(day, "kcal", 0) > 0) {
+			snprintf(b + strlen(b), sizeof b - strlen(b), " · %d kcal that day", (int)jnum(day, "kcal", 0));
+		}
+		d_hero(jstr(m, "time"), c, b, meal_color(jstr(m, "status")));
+		break;
+	}
+	default: break;
+	}
 }
 
 static const char *const DETAIL_TITLE[] = {
@@ -1622,6 +2012,7 @@ static void open_detail(detail_t d)
 	lv_obj_set_scroll_dir(s_body, LV_DIR_VER);
 	/* stays clickable: LVGL only scrolls objects it finds under the finger (or their parents) */
 
+	detail_hero(d);
 	switch (d) {
 	case DET_DEVICE: detail_device(); break;
 	case DET_SOURCES: detail_sources(); break;
@@ -1833,11 +2224,8 @@ static const cJSON *next_meal(const cJSON **day_out)
 	return NULL;
 }
 
-/* ======================= Board view ======================= */
-/* What comes next, as a departures board: meals, weather, rain, sunrise and sunset, draws, soonest first.
- * Each row opens its details; the pills at the top right open weather, budget and the Pi. */
-
-#define BOARD_ROWS 10
+/* ======================= what comes next ======================= */
+/* Meals, weather, rain, sunrise and sunset, draws, soonest first: the Term view's "next" box */
 
 typedef struct {
 	time_t at;
@@ -1846,12 +2234,6 @@ typedef struct {
 	bool now; /* due already (a meal not marked eaten) */
 } board_item_t;
 
-static struct {
-	lv_obj_t *clock, *date, *weather, *budget, *pi;
-	lv_obj_t *row[BOARD_ROWS], *time[BOARD_ROWS], *what[BOARD_ROWS], *detail[BOARD_ROWS], *when[BOARD_ROWS];
-	detail_t det[BOARD_ROWS];
-	int rows, minute;
-} s_board;
 
 /* "2026-12-18T07:24" (forecast, local time) -> time_t; 0 if it does not parse */
 static time_t iso_time(const char *s)
@@ -1956,7 +2338,7 @@ static int board_collect(board_item_t *items, int max)
 	board_item_t *it;
 
 	/* the next meal only: the menu is behind the Meals pill */
-	const cJSON *day = NULL, *m = next_meal(&day);
+	const cJSON *day = NULL, *m = s_set.diet ? next_meal(&day) : NULL;
 	if (m) {
 		time_t at = meal_time(day, jstr(m, "time"), now);
 		bool due = strcmp(jstr(m, "status"), "due") == 0;
@@ -2057,126 +2439,633 @@ static void board_when(const board_item_t *it, time_t now, char *out, size_t siz
 	}
 }
 
-static void board_fill(void)
+/* ======================= Term view (btop style) ======================= */
+/* Rounded boxes with their title in the border: pi, tab5, clock, next, home. Text in IBM Plex Mono with colour
+ * by recolour codes; small bar graphs of the last 6 hours (stats.c). Lines that name something open its details. */
+
+#define TERM_ROWS 12
+
+/* ======================= Bento, Living room size ======================= */
+/* For reading across the room: a big clock with the weather, this month's spending and the next two things
+ * (weather left out: the clock tile has it). Shares ui.* with Bento so tick() keeps the clock going. */
+
+#define BIG_NEXT 3
+
+static struct {
+	lv_obj_t *row[BIG_NEXT], *time[BIG_NEXT], *what[BIG_NEXT], *det[BIG_NEXT], *when[BIG_NEXT];
+	int rows, minute;
+} s_big;
+
+static void big_clock(lv_obj_t *p, int x, int y, int w, int h)
 {
-	if (!s_board.clock) {
+	lv_obj_t *t = tile(p, x, y, w, h, DET_WEATHER);
+	ui.clock = text(t, font_huge, C_TEXT, 14, -30, "--:--");
+	int base = -30 + font_huge->line_height - font_huge->base_line; /* the clock's baseline */
+	ui.date = text(t, font_34, C_MUTED, 24, base + 16, "waiting for the time…");
+	int wy = h - 196;
+	ui.weather_icon = text(t, font_symbols, C_ACCENT, 22, wy + 18, "");
+	ui.weather_temp = text_clip(t, font_80, C_ACCENT, 96, wy, w - 116, "–");
+	ui.weather_sub = text_clip(t, font_26, C_TEXT, 24, wy + 104, w - 48, "");
+	ui.hours = text_clip(t, font_20, C_MUTED, 24, wy + 146, w - 48, "");
+}
+
+static void big_budget(lv_obj_t *p, int x, int y, int w, int h)
+{
+	lv_obj_t *t = tile(p, x, y, w, h, DET_BUDGET);
+	ui.budget_title = tile_title(t, "SPENT THIS MONTH");
+	int y0 = (h - 200) / 2 + 24 > 44 ? (h - 200) / 2 + 24 : 44;
+	ui.month_out = text_clip(t, font_80, C_TEXT, 20, y0, w - 40, "–");
+	ui.spend_bar = bar(t, 20, y0 + 108, w - 40);
+	lv_obj_set_height(ui.spend_bar, 14);
+	ui.spend_pct = text_clip(t, font_26, C_MUTED, 20, y0 + 136, w - 40, "");
+}
+
+static void big_next(lv_obj_t *p, int x, int y, int w, int h)
+{
+	lv_obj_t *t = tile(p, x, y, w, h, DET_NONE);
+	tile_title(t, "NEXT");
+	int rh = 100;
+	s_big.rows = (h - 56) / rh;
+	if (s_big.rows > BIG_NEXT) s_big.rows = BIG_NEXT;
+	if (s_big.rows < 1) s_big.rows = 1;
+	rh = (h - 56) / s_big.rows;
+	for (int i = 0; i < s_big.rows; i++) {
+		lv_obj_t *r = lv_obj_create(t);
+		lv_obj_remove_style_all(r);
+		lv_obj_set_pos(r, 12, 48 + i * rh);
+		lv_obj_set_size(r, w - 24, rh - 6);
+		lv_obj_set_style_radius(r, 10, 0);
+		lv_obj_set_style_bg_color(r, C_PANEL2, LV_STATE_PRESSED);
+		lv_obj_set_style_bg_opa(r, LV_OPA_COVER, LV_STATE_PRESSED);
+		lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
+		lv_obj_remove_flag(r, LV_OBJ_FLAG_SCROLLABLE);
+		s_big.row[i] = r;
+		s_big.time[i] = text(r, font_44, C_ACCENT, 8, 2, "");
+		s_big.what[i] = text_clip(r, font_26, C_TEXT, 158, 4, w - 24 - 166, "");
+		s_big.det[i] = text_clip(r, font_20, C_MUTED, 158, 42, w - 24 - 166, "");
+		s_big.when[i] = text_right(r, font_20, C_MUTED, 8, 8, "");
+	}
+}
+
+static void big_next_fill(void)
+{
+	if (!s_big.row[0]) {
 		return;
 	}
-	char buf[160], t[48], w[160];
-	struct tm tm;
+	static board_item_t items[16]; /* static: refresh runs on the main task's small stack too */
+	int n = board_collect(items, sizeof items / sizeof items[0]), k = 0;
 	time_t now = time(NULL);
-	if (time_ok(&tm)) {
-		lv_label_set_text_fmt(s_board.clock, "%02d:%02d", tm.tm_hour, tm.tm_min);
-		lv_label_set_text_fmt(s_board.date, "%s, %d %s", DAYS[tm.tm_wday], tm.tm_mday, MONTHS[tm.tm_mon]);
-		s_board.minute = tm.tm_min;
+	for (int i = 0; i < n && k < s_big.rows; i++) {
+		if (items[i].det == DET_WEATHER) {
+			continue; /* the weather and rain: on the clock tile */
+		}
+		struct tm at;
+		char t[8], when[24];
+		localtime_r(&items[i].at, &at);
+		snprintf(t, sizeof t, "%02d:%02d", at.tm_hour, at.tm_min);
+		board_when(&items[i], now, when, sizeof when);
+		set_if_changed(s_big.time[k], items[i].now ? "now" : t);
+		set_if_changed(s_big.what[k], items[i].what);
+		set_if_changed(s_big.det[k], items[i].detail);
+		set_if_changed(s_big.when[k], when);
+		lv_obj_set_style_text_color(s_big.when[k], items[i].now ? C_WARN : k == 0 ? C_ACCENT : C_MUTED, 0);
+		lv_obj_remove_event_cb(s_big.row[k], tile_clicked);
+		lv_obj_add_event_cb(s_big.row[k], tile_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)items[i].det);
+		lv_obj_remove_flag(s_big.row[k], LV_OBJ_FLAG_HIDDEN);
+		k++;
 	}
+	for (; k < s_big.rows; k++) {
+		lv_obj_add_flag(s_big.row[k], LV_OBJ_FLAG_HIDDEN);
+	}
+	struct tm tm;
+	s_big.minute = time_ok(&tm) ? tm.tm_min : -1;
+}
+
+static void big_tick(void)
+{
+	struct tm tm;
+	if (s_big.row[0] && time_ok(&tm) && tm.tm_min != s_big.minute) {
+		big_next_fill();
+	}
+}
+
+static void build_bento_big(lv_obj_t *c, int cw, int ch)
+{
+	memset(&s_big, 0, sizeof s_big);
+	int x0 = MARGIN, y0 = 18, y;
+	if (ui.landscape) { /* | clock | budget / next | */
+		int avail = ch - y0 - GAP - 46 - 18;
+		int lw = (cw - GAP) * 60 / 100, rw = cw - GAP - lw, rh = (avail - GAP) * 45 / 100;
+		big_clock(c, x0, y0, lw, avail);
+		big_budget(c, x0 + lw + GAP, y0, rw, rh);
+		big_next(c, x0 + lw + GAP, y0 + rh + GAP, rw, avail - rh - GAP);
+		y = y0 + avail + GAP;
+	} else { /* clock / budget / next, full width */
+		big_clock(c, x0, y0, cw, 500);
+		y = y0 + 500 + GAP;
+		big_budget(c, x0, y, cw, 250);
+		y += 250 + GAP;
+		big_next(c, x0, y, cw, 330);
+		y += 330 + GAP;
+	}
+	build_pills(c, x0, y, cw);
+}
+
+static void refresh_bento_big(void)
+{
+	char buf[160], sub[160];
 	const cJSON *s = doc(SRC_STATUS);
 	if (s) {
-		weather_text(s, t, sizeof t, w, sizeof w, NULL, 0);
-		const char *sky = sky_english(jstr(s, "weather_sky"));
-		snprintf(buf, sizeof buf, "%s%s%s", t, *sky ? " · " : "", sky);
-		set(s_board.weather, buf);
-		snprintf(buf, sizeof buf, "Pi %s", jstr(s, "containers"));
-		buf[strcspn(buf + 3, " ") + 3] = '\0'; /* "Pi 13/13" */
-		set(s_board.pi, buf);
+		lv_label_set_text(ui.weather_icon, weather_symbol(jstr(s, "weather_sky")));
+		weather_text(s, buf, sizeof buf, sub, sizeof sub, NULL, 0);
+		set(ui.weather_temp, buf);
+		set(ui.weather_sub, sub);
+	}
+	if (hours_text(buf, sizeof buf)) {
+		set(ui.hours, buf);
 	}
 	const cJSON *f = doc(SRC_FINANCE);
 	if (f) {
-		snprintf(buf, sizeof buf, "Spent %s", jstr(f, "month_out"));
-		set(s_board.budget, buf);
+		struct tm tm;
+		if (time_ok(&tm)) {
+			snprintf(buf, sizeof buf, "SPENT IN %s", MONTHS[tm.tm_mon]);
+			for (char *p = buf; *p; p++) *p = toupper((unsigned char)*p);
+			set(ui.budget_title, buf);
+		}
+		set(ui.month_out, jstr(f, "month_out"));
+		int pct = spend_pct(f);
+		if (pct >= 0) {
+			lv_bar_set_value(ui.spend_bar, pct > 100 ? 100 : pct, LV_ANIM_OFF);
+			lv_obj_set_style_bg_color(ui.spend_bar, pct > 100 ? C_WARN : C_ACCENT, LV_PART_INDICATOR);
+			lv_label_set_text_fmt(ui.spend_pct, "%d%% of last month", pct);
+		}
+	}
+	big_next_fill();
+}
+
+static struct {
+	lv_obj_t *pi[4], *pi_graph, *t5[4], *t5_graph, *clock, *date, *sky, *rain;
+	lv_obj_t *next_head, *next[TERM_ROWS], *home[7];
+	detail_t next_det[TERM_ROWS];
+	int rows, cols, home_cols, pi_cols, t5_cols, minute;
+	uint32_t t5_at;
+} s_term;
+
+/* "rrggbb" for recolour codes; a few rotating buffers so one printf can use several */
+static const char *hx(lv_color_t c)
+{
+	static char buf[8][8];
+	static int k;
+	char *b = buf[k++ & 7];
+	snprintf(b, 8, "%02x%02x%02x", c.red, c.green, c.blue);
+	return b;
+}
+
+/* Append s as exactly n characters (UTF-8 aware): cut with "…" or padded with spaces. '#' is dropped (recolour). */
+static void cat_pad(char *out, size_t size, const char *s, int n)
+{
+	size_t len = strlen(out);
+	int chars = 0;
+	const char *p = s;
+	while (*p && chars < n) {
+		const char *q = p + 1;
+		while ((*q & 0xC0) == 0x80) q++;
+		bool last_fits = chars == n - 1 && *q;
+		if (last_fits) { /* more follows: end with an ellipsis */
+			p = "…";
+			q = p + strlen(p);
+		}
+		if (*p != '#' && len + (q - p) < size) {
+			memcpy(out + len, p, q - p);
+			len += q - p;
+			chars++;
+		}
+		if (last_fits) {
+			break;
+		}
+		p = q;
+	}
+	while (chars++ < n && len + 1 < size) {
+		out[len++] = ' ';
+	}
+	out[len] = '\0';
+}
+
+/* A meter of `cells` blocks: the share filled in colour, the rest in the line colour */
+static void cat_meter(char *out, size_t size, int pct, int cells, lv_color_t color)
+{
+	int on = pct < 0 ? 0 : (pct * cells + 50) / 100;
+	if (on > cells) on = cells;
+	size_t len = strlen(out);
+	len += snprintf(out + len, size - len, "#%s ", hx(color));
+	for (int i = 0; i < on; i++) len += snprintf(out + len, size - len, "█");
+	len += snprintf(out + len, size - len, "##%s ", hx(C_LINE));
+	for (int i = on; i < cells; i++) len += snprintf(out + len, size - len, "█");
+	snprintf(out + len, size - len, "#");
+}
+
+/* ---- boxes and lines ---- */
+
+/* A rounded box with its title in the top border; returns the column its lines go in */
+static lv_obj_t *term_box(lv_obj_t *c, int x, int y, int w, int h, const char *title, detail_t det)
+{
+	lv_obj_t *b = box(c, x, y, w, h, C_BG, 14);
+	lv_obj_set_style_border_color(b, C_LINE, 0);
+	lv_obj_set_style_border_width(b, 2, 0);
+	if (det != DET_NONE) {
+		lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+		lv_obj_set_style_bg_color(b, C_PANEL, LV_STATE_PRESSED);
+		lv_obj_add_event_cb(b, tile_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)det);
+	}
+	lv_obj_t *t = text(c, font_mono_20, C_ACCENT, x + 18, y - 11, title);
+	lv_obj_set_style_bg_color(t, C_BG, 0);
+	lv_obj_set_style_bg_opa(t, LV_OPA_COVER, 0);
+	lv_obj_set_style_pad_hor(t, 6, 0);
+
+	lv_obj_t *col = lv_obj_create(b);
+	lv_obj_remove_style_all(col);
+	passive(col);
+	lv_obj_set_size(col, lv_pct(100), lv_pct(100));
+	lv_obj_set_style_pad_hor(col, 16, 0);
+	lv_obj_set_style_pad_top(col, 16, 0);
+	lv_obj_set_style_pad_bottom(col, 12, 0);
+	lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_flex_align(col, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+	return col;
+}
+
+/* Characters of the Term text font (mono 20, or 32 in the Living room size) that fit in a box of width w */
+static int term_cols(int w)
+{
+	int cw = lv_font_get_glyph_width(s_set.big ? font_mono_32 : font_mono_20, 'M', 0);
+	return (w - 2 * 2 - 32) / (cw > 0 ? cw : 12);
+}
+
+static void term_row_clicked(lv_event_t *e)
+{
+	open_detail((detail_t)(intptr_t)lv_event_get_user_data(e));
+}
+
+/* One line of text; clickable (opening `det`) unless det is DET_NONE */
+static lv_obj_t *term_line(lv_obj_t *col, const lv_font_t *font, detail_t det)
+{
+	lv_obj_t *l = lv_label_create(col);
+	lv_obj_set_width(l, lv_pct(100));
+	lv_obj_set_style_text_font(l, font, 0);
+	lv_obj_set_style_text_color(l, C_TEXT, 0);
+	lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_CLIP);
+	lv_label_set_recolor(l, true);
+	lv_label_set_text(l, "");
+	if (det != DET_NONE) {
+		lv_obj_add_flag(l, LV_OBJ_FLAG_CLICKABLE);
+		lv_obj_set_style_radius(l, 6, 0);
+		lv_obj_set_style_bg_color(l, C_PANEL2, LV_STATE_PRESSED);
+		lv_obj_set_style_bg_opa(l, LV_OPA_COVER, LV_STATE_PRESSED);
+		lv_obj_set_ext_click_area(l, 4);
+		lv_obj_add_event_cb(l, term_row_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)det);
+	} else {
+		passive(l);
+	}
+	return l;
+}
+
+/* ---- filling ---- */
+
+/* "4 weeks, 1 day, 3 hours" -> "4w 1d" (the two largest parts) */
+static void short_uptime(const char *up, char *out, size_t size)
+{
+	int n = 0, parts = 0;
+	char unit[16];
+	const char *p = up;
+	strlcpy(out, "up", size);
+	while (parts < 2 && sscanf(p, " %d %15[a-z]", &n, unit) == 2) {
+		snprintf(out + strlen(out), size - strlen(out), " %d%c", n, unit[0]);
+		parts++;
+		p = strchr(p, ',');
+		if (!p) break;
+		p++;
+	}
+	if (!parts) snprintf(out, size, "up %s", up);
+}
+
+static void term_fill_tab5(void)
+{
+	if (!s_term.t5[1]) { /* the battery line: in both sizes */
+		return;
+	}
+	tab5_stats_t t = stats_tab5();
+	batt_info_t b = battery_info();
+	static char buf[256], up[24]; /* static: keep the stack small (ui_init runs on the main task) */
+	tab5_uptime(t.uptime_s, up, sizeof up);
+	if (t.chip_c > -100) {
+		snprintf(buf, sizeof buf, "%d MHz · %.0f°C · %s", t.mhz, t.chip_c, up);
+	} else {
+		snprintf(buf, sizeof buf, "%d MHz · %s", t.mhz, up);
+	}
+	set_if_changed(s_term.t5[0], buf);
+
+	const char *how = b.state == BATT_CHARGING ? "charging" : b.state == BATT_FULL ? "on power" : "";
+	char left[32] = "";
+	bool narrow = s_term.t5_cols < 30;
+	if (b.state == BATT_DISCHARGING && b.minutes > 0) {
+		snprintf(left, sizeof left, narrow ? "%dh%02dm left" : "%d h %02d min left", b.minutes / 60, b.minutes % 60);
+	}
+	snprintf(buf, sizeof buf, "%s #%s %3d%%# %s", s_set.big ? "tab5" : "bat ", hx(b.percent < 20 ? C_BAD : C_OK),
+	         b.percent < 0 ? 0 : b.percent, *how ? how : left);
+	set_if_changed(s_term.t5[1], buf);
+
+	strlcpy(buf, "cpu  ", sizeof buf);
+	if (t.cpu >= 0) {
+		snprintf(buf + strlen(buf), sizeof buf - strlen(buf), "%3d%%", t.cpu);
+		cat_meter(buf, sizeof buf, t.cpu, s_term.t5_cols - 9 > 4 ? s_term.t5_cols - 9 : 4,
+		          t.cpu < 70 ? C_OK : t.cpu < 90 ? C_WARN : C_BAD);
+	} else {
+		strlcat(buf, " --", sizeof buf);
+	}
+	set_if_changed(s_term.t5[2], buf);
+
+	snprintf(buf, sizeof buf, narrow ? "ram  #%s %uK# · %d dBm" : "ram  #%s %uK# free · wifi %d",
+	         hx(t.ram_free < 60000 ? C_WARN : C_ACCENT), t.ram_free / 1024, t.rssi);
+	set_if_changed(s_term.t5[3], buf);
+	graph_set(s_term.t5_graph, HIST_TAB5_BATT);
+	s_term.t5_at = lv_tick_get();
+}
+
+static void term_fill(void)
+{
+	if (!s_term.clock) {
+		return;
+	}
+	static char buf[320], a[96], b[160], rain[48]; /* static: keep the stack small */
+	rain[0] = '\0';
+	struct tm tm;
+	time_t now = time(NULL);
+	if (time_ok(&tm)) {
+		lv_label_set_text_fmt(s_term.clock, "%02d:%02d", tm.tm_hour, tm.tm_min);
+		lv_label_set_text_fmt(s_term.date, "%.3s %d %.3s", DAYS[tm.tm_wday], tm.tm_mday, MONTHS[tm.tm_mon]);
+		s_term.minute = tm.tm_min;
 	}
 
-	/* static: about 2 KB, and this also runs in ui_init() on the main task's small stack (LVGL lock held) */
-	static board_item_t items[12];
+	const cJSON *s = doc(SRC_STATUS), *q = doc(SRC_QUICK);
+	if (s) {
+		weather_text(s, a, sizeof a, b, sizeof b, rain, sizeof rain);
+		const char *sky = sky_english(jstr(s, "weather_sky"));
+		snprintf(buf, sizeof buf, "%s %s", a, sky);
+		set_if_changed(s_term.sky, buf);
+		if (*rain) snprintf(buf, sizeof buf, "#%s rain %s#", hx(C_BLUE), rain);
+		else snprintf(buf, sizeof buf, "#%s %s#", hx(C_MUTED), jstr(s, "weather_wind"));
+		set_if_changed(s_term.rain, buf);
+
+		/* pi: containers, temperature, uptime */
+		char cont[32], up[64];
+		strlcpy(cont, jstr(s, "containers"), sizeof cont);
+		cont[strcspn(cont, " ")] = '\0';
+		short_uptime(jstr(s, "uptime"), up, sizeof up);
+		double t = jnum(s, "temp", 0);
+		int stopped = cJSON_GetArraySize(cJSON_GetObjectItem(s, "stopped"));
+		if (s_set.big) { /* no room for the uptime */
+			snprintf(buf, sizeof buf, "pi   #%s %s# up · #%s %.0f°C#", hx(stopped ? C_BAD : C_OK), cont,
+			         hx(t < 60 ? C_TEXT : t < 70 ? C_WARN : C_BAD), t);
+		} else {
+			snprintf(buf, sizeof buf, "#%s %s# up · #%s %.0f°C# · %s", hx(stopped ? C_BAD : C_OK), cont,
+			         hx(t < 60 ? C_TEXT : t < 70 ? C_WARN : C_BAD), t, up);
+		}
+		set_if_changed(s_term.pi[0], buf);
+		snprintf(buf, sizeof buf, "disk #%s %s free#", hx(C_MUTED), jstr(s, "disk_free"));
+		set_if_changed(s_term.pi[3], buf);
+	}
+	if (q) {
+		int cpu = (int)jnum(q, "cpu", 0), mem = (int)jnum(q, "mem", 0);
+		int cells = s_term.pi_cols - 9 > 4 ? s_term.pi_cols - 9 : 4;
+		snprintf(buf, sizeof buf, "cpu %3d%%", cpu);
+		cat_meter(buf, sizeof buf, cpu, cells, cpu < 70 ? C_OK : cpu < 90 ? C_WARN : C_BAD);
+		set_if_changed(s_term.pi[1], buf);
+		snprintf(buf, sizeof buf, "mem %3d%%", mem);
+		cat_meter(buf, sizeof buf, mem, cells, mem < 80 ? C_ACCENT : C_WARN);
+		set_if_changed(s_term.pi[2], buf);
+	}
+	graph_set(s_term.pi_graph, HIST_PI_CPU);
+	term_fill_tab5();
+
+	/* next: the Board's list, in columns */
+	static board_item_t items[16];
 	int n = board_collect(items, sizeof items / sizeof items[0]);
-	for (int i = 0; i < s_board.rows; i++) {
+	bool narrow = s_term.cols < 45; /* no room for the detail column: time, what, when */
+	int dw = narrow ? 0 : s_term.cols - 32 > 8 ? s_term.cols - 32 : 8;
+	buf[0] = '\0';
+	cat_pad(buf, sizeof buf, " time   what         ", 22);
+	if (!narrow) cat_pad(buf, sizeof buf, "detail", dw + 1);
+	strlcat(buf, "when", sizeof buf);
+	snprintf(b, sizeof b, "#%s %s#", hx(C_MUTED), buf);
+	set_if_changed(s_term.next_head, b);
+	for (int i = 0; i < s_term.rows; i++) {
 		if (i >= n) {
-			lv_obj_add_flag(s_board.row[i], LV_OBJ_FLAG_HIDDEN);
+			lv_obj_add_flag(s_term.next[i], LV_OBJ_FLAG_HIDDEN);
 			continue;
 		}
-		lv_obj_remove_flag(s_board.row[i], LV_OBJ_FLAG_HIDDEN);
+		lv_obj_remove_flag(s_term.next[i], LV_OBJ_FLAG_HIDDEN);
 		struct tm at;
 		localtime_r(&items[i].at, &at);
-		snprintf(buf, sizeof buf, "%02d:%02d", at.tm_hour, at.tm_min);
-		set_if_changed(s_board.time[i], items[i].now ? "now" : buf);
-		set_if_changed(s_board.what[i], items[i].what);
-		set_if_changed(s_board.detail[i], items[i].detail);
-		board_when(&items[i], now, buf, sizeof buf);
-		set_if_changed(s_board.when[i], buf);
-		lv_obj_set_style_text_color(s_board.when[i], items[i].now ? C_WARN : i == 0 ? C_ACCENT : C_MUTED, 0);
-		s_board.det[i] = items[i].det;
+		static char t[8], when[24], what[64], det[200];
+		what[0] = det[0] = '\0';
+		snprintf(t, sizeof t, "%02d:%02d", at.tm_hour, at.tm_min);
+		board_when(&items[i], now, when, sizeof when);
+		cat_pad(what, sizeof what, items[i].what, 12);
+		if (!narrow) cat_pad(det, sizeof det, items[i].detail, dw);
+		lv_color_t wc = items[i].now ? C_WARN : i == 0 ? C_ACCENT : C_MUTED;
+		if (narrow) {
+			snprintf(buf, sizeof buf, " #%s %s#  %s #%s %s#", hx(C_ACCENT), items[i].now ? "now  " : t, what, hx(wc), when);
+		} else {
+			snprintf(buf, sizeof buf, " #%s %s#  %s #%s %s# #%s %s#", hx(C_ACCENT), items[i].now ? "now  " : t, what,
+			         hx(i == 0 ? C_TEXT : C_MUTED), det, hx(wc), when);
+		}
+		set_if_changed(s_term.next[i], buf);
+		lv_obj_set_style_text_color(s_term.next[i], C_TEXT, 0);
+		lv_obj_remove_event_cb(s_term.next[i], term_row_clicked);
+		lv_obj_add_event_cb(s_term.next[i], term_row_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)items[i].det);
 	}
+
+	/* home: money first, then the rest of homepi */
+	const cJSON *f = doc(SRC_FINANCE);
+	int pct = f ? spend_pct(f) : -1;
+	snprintf(buf, sizeof buf, "spent #%s %s#", hx(C_ACCENT), f ? jstr(f, "month_out") : "--");
+	set_if_changed(s_term.home[0], buf);
+	buf[0] = '\0';
+	cat_meter(buf, sizeof buf, pct, s_term.home_cols - 6 > 4 ? s_term.home_cols - 6 : 4, pct > 100 ? C_WARN : C_ACCENT);
+	snprintf(buf + strlen(buf), sizeof buf - strlen(buf), " %d%%", pct < 0 ? 0 : pct);
+	set_if_changed(s_term.home[1], buf);
+	snprintf(buf, sizeof buf, "#%s of last month#", hx(C_MUTED));
+	set_if_changed(s_term.home[2], buf);
+	if (s) {
+		int sent = (int)jnum(s, "sent_today", 0);
+		const char *bot = jstr(s, "bot");
+		bool ok = !*bot || strcasecmp(bot, "OK") == 0 || strstr(bot, "run");
+		snprintf(buf, sizeof buf, "pandora #%s %s# · %d sent", hx(ok ? C_OK : C_WARN), *bot ? bot : "ok", sent);
+		set_if_changed(s_term.home[3], buf);
+		snprintf(buf, sizeof buf, "claude  %s / %s", jstr(s, "claude_5h_left"), jstr(s, "claude_week_left"));
+		set_if_changed(s_term.home[6], buf);
+	}
+	const cJSON *dv = doc(SRC_DEVICES);
+	snprintf(buf, sizeof buf, "devices %s", dv ? jstr(dv, "count") : "--");
+	set_if_changed(s_term.home[4], buf);
+	int songs;
+	cJSON **list = ui_songs(&songs);
+	free(list);
+	snprintf(buf, sizeof buf, "piano   %d song%s", songs, songs == 1 ? "" : "s");
+	set_if_changed(s_term.home[5], buf);
 }
 
-static void board_row_clicked(lv_event_t *e)
-{
-	open_detail(s_board.det[(int)(intptr_t)lv_event_get_user_data(e)]);
-}
-
-/* From tick(): the clock and "IN 12 MIN" change every minute */
-static void board_tick(void)
+/* From tick(): the clock and "IN 12 MIN" each minute, the Tab5's numbers every 10 s */
+static void term_tick(void)
 {
 	struct tm tm;
-	if (s_board.clock && time_ok(&tm) && tm.tm_min != s_board.minute) {
-		board_fill();
+	if (!s_term.clock) {
+		return;
+	}
+	if (time_ok(&tm) && tm.tm_min != s_term.minute) {
+		term_fill();
+	} else if (lv_tick_elaps(s_term.t5_at) > 10000) {
+		term_fill_tab5();
 	}
 }
 
-static void build_board(lv_obj_t *c, int cw, int ch)
+static void term_fill_async(void *arg)
 {
-	memset(&s_board, 0, sizeof s_board);
-	s_board.minute = -1;
-	int x0 = MARGIN, y0 = 18;
-	/* top: the time and date; pills for weather, budget and the Pi */
-	s_board.clock = text(c, font_44, C_ACCENT, x0, y0 - 4, "--:--");
-	s_board.date = text(c, font_22, C_MUTED, x0 + 150, y0 + 14, "");
-	lv_obj_t *chips = row(c, 10);
-	lv_obj_align(chips, LV_ALIGN_TOP_RIGHT, -x0, y0);
-	s_board.weather = pill(chips, 46, NULL, DET_WEATHER);
-	s_board.budget = pill(chips, 46, NULL, DET_BUDGET);
-	s_board.pi = pill(chips, 46, NULL, DET_PI);
-	int top = y0 + 46 + 18;
-	if (!ui.landscape) { /* the pills go under the time */
-		lv_obj_align(chips, LV_ALIGN_TOP_LEFT, x0, y0 + 64);
-		top += 64;
+	term_fill();
+}
+
+/* Living room size: the clock large, one status box (Pi, Tab5, money) and the next few things, in mono 32 */
+static void build_term_big(lv_obj_t *c, int cw, int ch)
+{
+	const int G = 18, x0 = MARGIN, y0 = 20;
+	int pills = ui.landscape ? 40 + 16 : 3 * 40 + 2 * 6 + 16;
+	int avail = ch - y0 - pills - G;
+	int cx, cy, cwid, chh, sx, sy, sw, sh, nx, ny, nw, nh;
+	if (ui.landscape) { /* | clock | status / next (full width) | */
+		int r1 = avail * 58 / 100, l = (cw - G) * 55 / 100;
+		cx = x0, cy = y0, cwid = l, chh = r1;
+		sx = x0 + l + G, sy = y0, sw = cw - l - G, sh = r1;
+		nx = x0, ny = y0 + r1 + G, nw = cw, nh = avail - r1 - G;
+	} else { /* clock / status / next */
+		int r1 = 330, r2 = 250;
+		cx = x0, cy = y0, cwid = cw, chh = r1;
+		sx = x0, sy = y0 + r1 + G, sw = cw, sh = r2;
+		nx = x0, ny = sy + r2 + G, nw = cw, nh = avail - r1 - r2 - 2 * G;
+	}
+	lv_obj_t *b = term_box(c, cx, cy, cwid, chh, "clock", DET_WEATHER);
+	s_term.clock = term_line(b, font_mono_112, DET_NONE);
+	lv_obj_set_style_text_color(s_term.clock, C_ACCENT, 0);
+	lv_label_set_text(s_term.clock, "--:--");
+	s_term.date = term_line(b, font_mono_32, DET_NONE);
+	lv_obj_set_style_text_color(s_term.date, C_MUTED, 0);
+	s_term.sky = term_line(b, font_mono_32, DET_NONE);
+	s_term.rain = term_line(b, font_mono_32, DET_NONE);
+
+	b = term_box(c, sx, sy, sw, sh, "status", DET_NONE);
+	s_term.t5_cols = s_term.home_cols = term_cols(sw);
+	s_term.pi[0] = term_line(b, font_mono_32, DET_PI);
+	s_term.t5[1] = term_line(b, font_mono_32, DET_DEVICE);
+	s_term.home[0] = term_line(b, font_mono_32, DET_BUDGET);
+	s_term.home[1] = term_line(b, font_mono_32, DET_BUDGET);
+
+	b = term_box(c, nx, ny, nw, nh, "next", DET_NONE);
+	s_term.cols = term_cols(nw);
+	int line_h = lv_font_get_line_height(font_mono_32) + 6;
+	s_term.rows = (nh - 28) / line_h;
+	if (s_term.rows > TERM_ROWS) s_term.rows = TERM_ROWS;
+	for (int i = 0; i < s_term.rows; i++) {
+		s_term.next[i] = term_line(b, font_mono_32, DET_WEATHER);
+		lv_obj_add_flag(s_term.next[i], LV_OBJ_FLAG_HIDDEN);
+	}
+	lv_obj_set_flex_align(b, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+	lv_obj_set_style_pad_row(b, 6, 0);
+
+	build_pills(c, x0, 0, cw);
+	lv_async_call(term_fill_async, NULL);
+}
+
+static void build_term(lv_obj_t *c, int cw, int ch)
+{
+	fonts_mono_init();
+	memset(&s_term, 0, sizeof s_term);
+	s_term.minute = -1;
+	if (s_set.big) {
+		lv_obj_set_style_pad_bottom(s_content, 0, 0);
+		build_term_big(c, cw, ch);
+		return;
+	}
+	const int G = 18, x0 = MARGIN, y0 = 20;
+	lv_obj_set_style_pad_bottom(s_content, 0, 0); /* the status bar sits on the bottom edge */
+	int pills = ui.landscape ? 40 + 16 : 3 * 40 + 2 * 6 + 16; /* the bar: 1 line, or up to 3 in portrait */
+	int avail = ch - y0 - pills - G; /* the boxes' height, from y0 to a gap above the bar */
+	int px, py, pw, ph, tx, ty, tw, th, cx, cy, cwid, chh, nx, ny, nw, nh, hx0, hy, hw, hh;
+	if (ui.landscape) { /* | pi | tab5 | clock /  | next (2 wide) | home | */
+		int w = cw - 2 * G, c1 = w * 115 / 295, c2 = w * 100 / 295, c3 = w - c1 - c2;
+		int r1 = (avail - G) * 45 / 100, r2 = avail - G - r1;
+		px = x0, py = y0, pw = c1, ph = r1;
+		tx = x0 + c1 + G, ty = y0, tw = c2, th = r1;
+		cx = tx + c2 + G, cy = y0, cwid = c3, chh = r1;
+		nx = x0, ny = y0 + r1 + G, nw = c1 + G + c2, nh = r2;
+		hx0 = cx, hy = ny, hw = c3, hh = r2;
+	} else { /* clock | home / pi | tab5 / next */
+		int w = cw - G, l = w * 45 / 100, r = w - l;
+		int r1 = avail * 24 / 100, r2 = avail * 26 / 100, r3 = avail - r1 - r2 - 2 * G;
+		cx = x0, cy = y0, cwid = l, chh = r1;
+		hx0 = x0 + l + G, hy = y0, hw = r, hh = r1;
+		px = x0, py = y0 + r1 + G, pw = w / 2, ph = r2;
+		tx = x0 + w / 2 + G, ty = py, tw = w - w / 2, th = r2;
+		nx = x0, ny = py + r2 + G, nw = cw, nh = r3;
 	}
 
-	/* column headings, then the rows */
-	int col_what = ui.landscape ? 150 : 120, col_detail = ui.landscape ? 400 : 290;
-	const char *heads[] = {"TIME", "WHAT", "DETAIL"};
-	int hx[] = {16, col_what, col_detail};
-	for (int i = 0; i < 3; i++) {
-		lv_obj_t *h = text(c, font_14, C_MUTED, x0 + hx[i], top, heads[i]);
-		lv_obj_set_style_text_letter_space(h, 2, 0);
+	lv_obj_t *b = term_box(c, px, py, pw, ph, "pi", DET_PI);
+	s_term.pi_cols = term_cols(pw);
+	s_term.pi[0] = term_line(b, font_mono_20, DET_NONE);
+	s_term.pi_graph = graph_create(b, C_OK, 100);
+	lv_obj_set_width(s_term.pi_graph, lv_pct(100));
+	lv_obj_set_flex_grow(s_term.pi_graph, 1);
+	lv_obj_set_style_margin_ver(s_term.pi_graph, 8, 0);
+	for (int i = 1; i < 4; i++) s_term.pi[i] = term_line(b, font_mono_20, DET_NONE);
+
+	b = term_box(c, tx, ty, tw, th, "tab5", DET_DEVICE);
+	s_term.t5_cols = term_cols(tw);
+	s_term.t5[0] = term_line(b, font_mono_20, DET_NONE);
+	s_term.t5_graph = graph_create(b, C_OK, 100);
+	lv_obj_set_width(s_term.t5_graph, lv_pct(100));
+	lv_obj_set_flex_grow(s_term.t5_graph, 1);
+	lv_obj_set_style_margin_ver(s_term.t5_graph, 8, 0);
+	for (int i = 1; i < 4; i++) s_term.t5[i] = term_line(b, font_mono_20, DET_NONE);
+
+	b = term_box(c, cx, cy, cwid, chh, "clock", DET_WEATHER);
+	s_term.clock = term_line(b, font_mono_64, DET_NONE);
+	lv_obj_set_style_text_color(s_term.clock, C_ACCENT, 0);
+	lv_label_set_text(s_term.clock, "--:--");
+	s_term.date = term_line(b, font_mono_20, DET_NONE);
+	lv_obj_set_style_text_color(s_term.date, C_MUTED, 0);
+	s_term.sky = term_line(b, font_mono_20, DET_NONE);
+	s_term.rain = term_line(b, font_mono_20, DET_NONE);
+
+	b = term_box(c, nx, ny, nw, nh, "next", DET_NONE);
+	s_term.cols = term_cols(nw);
+	s_term.next_head = term_line(b, font_mono_20, DET_NONE);
+	int line_h = lv_font_get_line_height(font_mono_20) + 4;
+	s_term.rows = (nh - 28 - line_h) / line_h;
+	if (s_term.rows > TERM_ROWS) s_term.rows = TERM_ROWS;
+	for (int i = 0; i < s_term.rows; i++) {
+		s_term.next[i] = term_line(b, font_mono_20, DET_WEATHER);
+		lv_obj_add_flag(s_term.next[i], LV_OBJ_FLAG_HIDDEN);
 	}
-	lv_obj_set_style_text_letter_space(text_right(c, font_14, C_MUTED, x0 + 16, top, "WHEN"), 2, 0);
-	top += 26;
-	/* the pills at the bottom take one line in landscape, up to three in portrait */
-	int rh = ui.landscape ? 56 : 64, gap = 6, bottom = GAP + (ui.landscape ? 46 : 3 * 46 + 2 * 12) + 18;
-	s_board.rows = (ch - top - bottom + gap) / (rh + gap);
-	if (s_board.rows > BOARD_ROWS) {
-		s_board.rows = BOARD_ROWS;
+	lv_obj_set_flex_align(b, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+	lv_obj_set_style_pad_row(b, 4, 0);
+
+	b = term_box(c, hx0, hy, hw, hh, "home", DET_BUDGET);
+	s_term.home_cols = term_cols(hw);
+	static const detail_t HOME_DET[7] = {DET_BUDGET, DET_BUDGET, DET_BUDGET, DET_PANDORA, DET_DEVICES, DET_PIANO, DET_CLAUDE};
+	for (int i = 0; i < 7; i++) {
+		s_term.home[i] = term_line(b, font_mono_20, HOME_DET[i]);
 	}
-	int when_w = 130;
-	for (int i = 0; i < s_board.rows; i++) {
-		lv_obj_t *b = box(c, x0, top + i * (rh + gap), cw, rh, C_PANEL, 10);
-		lv_obj_set_style_border_color(b, C_LINE, 0);
-		lv_obj_set_style_border_width(b, 1, 0);
-		lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
-		lv_obj_set_style_bg_color(b, C_PANEL2, LV_STATE_PRESSED);
-		lv_obj_add_event_cb(b, board_row_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)i);
-		int ty = (rh - lv_font_get_line_height(font_26)) / 2, wy = (rh - lv_font_get_line_height(font_22)) / 2;
-		s_board.time[i] = text(b, font_26, C_ACCENT, 16, ty, "");
-		s_board.what[i] = text_clip(b, font_22, C_TEXT, col_what, wy, col_detail - col_what - 16, "");
-		s_board.detail[i] = text_clip(b, font_20, C_MUTED, col_detail, (rh - lv_font_get_line_height(font_20)) / 2,
-		                              cw - col_detail - when_w - 24, "");
-		s_board.when[i] = text_right(b, font_17, C_MUTED, 16, (rh - lv_font_get_line_height(font_17)) / 2, "");
-		lv_obj_set_style_text_letter_space(s_board.when[i], 1, 0);
-		s_board.row[i] = b;
-		lv_obj_add_flag(b, LV_OBJ_FLAG_HIDDEN);
-	}
-	build_pills(c, x0, ch - bottom + GAP, cw);
-	board_fill();
+
+	build_pills(c, x0, 0, cw); /* aligned to the bottom edge */
+	lv_async_call(term_fill_async, NULL); /* on the LVGL task: build() also runs on the small main stack */
 }
 
 /* ======================= Words view ======================= */
@@ -2259,7 +3148,11 @@ static void words_write(void)
 		words_add("It's ", C_TEXT, DET_NONE);
 		snprintf(a, sizeof a, "%02d:%02d", tm.tm_hour, tm.tm_min);
 		words_add(a, C_ACCENT, DET_DEVICE); /* like the clock tile once did: the Tab5's own details */
-		snprintf(b, sizeof b, " on %s, %d %s. ", DAYS[tm.tm_wday], tm.tm_mday, MONTHS[tm.tm_mon]);
+		if (s_set.big) { /* Living room size: the weekday only, and fewer sentences below */
+			snprintf(b, sizeof b, " on %s. ", DAYS[tm.tm_wday]);
+		} else {
+			snprintf(b, sizeof b, " on %s, %d %s. ", DAYS[tm.tm_wday], tm.tm_mday, MONTHS[tm.tm_mon]);
+		}
 		words_add(b, C_TEXT, DET_NONE);
 	}
 	if (s && *jstr(s, "weather_temp")) {
@@ -2288,6 +3181,14 @@ static void words_write(void)
 		} else {
 			words_add(" this month. ", C_TEXT, DET_NONE);
 		}
+	}
+	if (s_set.big) { /* only a Pi in trouble after the money */
+		char why[64];
+		if (s && pi_trouble(why, sizeof why)) {
+			words_add("The Pi needs a look: ", C_TEXT, DET_NONE);
+			words_part(why, ".", C_BAD, DET_PI);
+		}
+		return;
 	}
 	if (l && *jstr(l, "next_lotto")) {
 		char when[48], prize[64], plus[48], day[64];
@@ -2349,8 +3250,12 @@ static void words_fill(void)
 	lv_obj_add_event_cb(g, words_clicked, LV_EVENT_CLICKED, NULL);
 	words_write();
 	/* as big as fits */
-	const lv_font_t *fonts[] = {font_44, font_34, font_26};
-	for (size_t i = 0; i < sizeof fonts / sizeof fonts[0]; i++) {
+	const lv_font_t *normal[] = {font_44, font_34, font_26}, *big[] = {font_80, font_60, font_44};
+	const lv_font_t **fonts = s_set.big ? big : normal;
+	if (s_set.big) {
+		lv_obj_set_style_text_line_space(g, 18, 0);
+	}
+	for (size_t i = 0; i < 3; i++) {
 		lv_obj_set_style_text_font(g, fonts[i], 0);
 		lv_spangroup_refresh(g);
 		lv_obj_update_layout(g);
@@ -2377,7 +3282,7 @@ static void build_words(lv_obj_t *c, int cw, int ch)
 	memset(&s_words, 0, sizeof s_words);
 	int inset = ui.landscape ? 56 : 40, y0 = 18;
 	s_words.w = cw + 2 * MARGIN - 2 * inset;
-	s_words.h = ch - y0 - (GAP + 46 + 18);
+	s_words.h = ch - y0 - (GAP + (ui.landscape ? 46 : 3 * 46 + 2 * 12) + 18); /* links wrap in portrait */
 	s_words.box = box(c, inset, y0, s_words.w, s_words.h, C_BG, 0);
 	build_pills(c, MARGIN, y0 + s_words.h + GAP, cw);
 	words_fill();
@@ -2392,6 +3297,7 @@ static void build(void)
 	s_overlay = NULL;
 	memset(&s_talk, 0, sizeof s_talk);
 	memset(&ui, 0, sizeof ui);
+	memset(&s_big, 0, sizeof s_big); /* big_tick() must not touch a deleted layout */
 	int W = lv_display_get_horizontal_resolution(s_disp), H = lv_display_get_vertical_resolution(s_disp);
 	ui.landscape = W > H;
 	lv_obj_set_style_bg_color(scr, C_BG, 0);
@@ -2406,14 +3312,23 @@ static void build(void)
 	lv_obj_set_scrollbar_mode(s_content, LV_SCROLLBAR_MODE_ACTIVE);
 	/* clickable, so dragging on the gaps between tiles scrolls too */
 	lv_obj_set_style_pad_bottom(s_content, 24, 0); /* room below the last tile when scrolled down */
+	if (s_view == VIEW_TERM) {
+		fonts_mono_init(); /* the header and pills use it too */
+	}
+	if (s_set.big) {
+		fonts_big_init(s_view == VIEW_TERM);
+	}
 	build_header(W);
 
 	lv_obj_t *c = s_content;
 	int cw = W - 2 * MARGIN, ch = H - HEADER_H;
 	switch (s_view) {
-	case VIEW_BOARD: build_board(c, cw, ch); break;
+	case VIEW_TERM: build_term(c, cw, ch); break;
 	case VIEW_WORDS: build_words(c, cw, ch); break;
-	default: build_bento(c, cw); break;
+	default:
+		if (s_set.big) build_bento_big(c, cw, ch);
+		else build_bento(c, cw);
+		break;
 	}
 	practice_rebuild(); /* covers the dashboard while it is open */
 }
@@ -2503,7 +3418,9 @@ static void refresh_shared(void)
 
 	/* Meals pill: the next meal; the menu is in its details */
 	const cJSON *day = NULL, *next = next_meal(&day);
-	if (!doc(SRC_DIET)) {
+	if (!ui.meals) {
+		/* hidden in Settings */
+	} else if (!doc(SRC_DIET)) {
 		set(ui.meals, "Meals · no menu");
 		set_dot(ui.meals_dot, C_MUTED);
 	} else if (!next) {
@@ -2621,9 +3538,12 @@ static void refresh_tiles(void)
 {
 	refresh_shared();
 	switch (s_view) {
-	case VIEW_BOARD: board_fill(); break;
+	case VIEW_TERM: lv_async_call(term_fill_async, NULL); break; /* callers include ui_init on the small main stack */
 	case VIEW_WORDS: words_fill(); break;
-	default: refresh_bento(); break;
+	default:
+		if (s_set.big) refresh_bento_big();
+		else refresh_bento();
+		break;
 	}
 }
 
@@ -2744,10 +3664,21 @@ static void tick(lv_timer_t *t)
 		s_view_req = -1;
 		set_view(v);
 	}
-	if (s_view == VIEW_BOARD) {
-		board_tick();
+	if (s_size_req >= 0) {
+		int big = s_size_req;
+		s_size_req = -1;
+		if (big != s_set.big) {
+			s_set.big = big;
+			settings_save();
+			rebuild();
+		}
+	}
+	if (s_view == VIEW_TERM) {
+		term_tick();
 	} else if (s_view == VIEW_WORDS) {
 		words_tick();
+	} else {
+		big_tick();
 	}
 
 	struct tm tm;
@@ -2853,6 +3784,15 @@ void ui_scroll_to(int y)
 	s_scroll_req = y < 0 ? 0 : y;
 }
 
+bool ui_set_size(const char *name)
+{
+	if (strcasecmp(name, "big") == 0 || strcasecmp(name, "normal") == 0) {
+		s_size_req = strcasecmp(name, "big") == 0;
+		return true;
+	}
+	return false;
+}
+
 bool ui_set_view(const char *name)
 {
 	for (int v = 0; v < VIEW_COUNT; v++) {
@@ -2911,6 +3851,7 @@ void ui_init(lv_display_t *disp, homepi_docs_t *docs)
 		lv_indev_set_read_cb(touch, touch_read);
 	}
 
+	stats_start();
 	settings_load();
 	theme_apply(s_set.theme);
 	s_view = (view_t)s_set.view;
@@ -2926,5 +3867,9 @@ void ui_init(lv_display_t *disp, homepi_docs_t *docs)
 
 void ui_refresh(void)
 {
+	const cJSON *q = doc(SRC_QUICK);
+	if (q) {
+		stats_pi(jnum(q, "cpu", 0)); /* the Pi's history for the graphs */
+	}
 	refresh_tiles();
 }

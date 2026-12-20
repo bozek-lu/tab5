@@ -84,9 +84,18 @@ CONFIG_CAMERA_SC202CS_MIPI_DEFAULT_FMT_RAW10_1600X1200_30FPS=y
 CONFIG_CAMERA_SC202CS_CUSTOMIZED_IPA_JSON_CONFIGURATION_FILE=y
 CONFIG_CAMERA_SC202CS_CUSTOMIZED_IPA_JSON_CONFIGURATION_FILE_PATH="camera/sc202cs.json"
 
+# Crash reports (crash.c): a real backtrace in the panic output instead of 1 KB of raw stack
+CONFIG_ESP_SYSTEM_USE_FRAME_POINTER=y
+# ...which also makes the bootloader 240 bytes too big for its 24 KB slot: only warnings from the bootloader.
+# (Updates over Wi-Fi never replace the bootloader; this only matters for USB flashing.)
+CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
+
 # Power management locks (power.c)
 CONFIG_PM_ENABLE=y
 
 # Piano on the USB-A port: the EZ-310 is a USB audio + MIDI device, its descriptor can be longer than the
 # default 256 bytes, which would make it fail to connect
 CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE=1024
+
+# Processor load for the Term view (stats.c): idle time per core, counted with esp_timer
+CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y

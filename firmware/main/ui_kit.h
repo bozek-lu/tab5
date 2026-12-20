@@ -8,7 +8,7 @@
 /* The colour scheme in use, chosen in Settings (Graphite, Midnight or Paper; ui.c). Screens read it when they
  * are built, so a change rebuilds them. */
 typedef struct {
-	lv_color_t bg, panel, panel2, line, text, muted, accent, on_accent, ok, warn, bad, purple;
+	lv_color_t bg, panel, panel2, line, text, muted, accent, on_accent, ok, warn, bad, purple, blue;
 } palette_t;
 extern palette_t g_pal;
 
@@ -24,6 +24,7 @@ extern palette_t g_pal;
 #define C_WARN      (g_pal.warn)
 #define C_BAD       (g_pal.bad)
 #define C_PURPLE    (g_pal.purple)
+#define C_BLUE      (g_pal.blue)   /* rain */
 
 #define HEADER_H 64
 #define MARGIN   20

@@ -34,10 +34,18 @@ since a broken push reaches the device (a build that cannot get online rolls bac
   functions are `tab5_wifi_*` because esp_hosted already exports `wifi_start`
 - `homepi.c`: fetches every source into whole cJSON documents (`homepi_docs_t`), strips emoji
 - `ui.c`: three dashboard views over the same data, switched by pills at the bottom, in Settings or `POST /view`:
-  Bento (tiles), Board (what comes next, soonest first) and Words (sentences in one span group, coloured parts
-  open details). Settings (gear / "homepi" in the header, NVS key `ui/set`, touch only): view, colours (`g_pal`,
-  `ui_kit.h`), rotation lock, brightness, night hours, screen off, Talk. Also details panels, rotation, camera
-  lock panel and red warning
+  Bento (tiles), Term (btop-style boxes in IBM Plex Mono with recolour codes: pi, tab5, clock, next, home; bar
+  graphs from `stats.c`) and Words (sentences in one span group, coloured parts open details). The header and the
+  bottom pills take each view's look (`pill()` and `build_header()` follow `s_view`; Term docks a tmux-style bar on
+  the bottom edge). Details panels open with a hero (`detail_hero()`: big figure, meters, graph). Settings (gear /
+  "homepi" in the header, NVS key `ui/set`, touch only; new fields go at the end of `s_set`, older blobs load as a
+  prefix): view, text size (Normal, or Living room: `s_set.big`, a large layout of each view, `build_bento_big()`,
+  `build_term_big()`, shorter Words), colours (`g_pal`, `ui_kit.h`), diet shown or hidden, rotation lock, brightness, night hours, screen
+  off, Talk. Also rotation, camera lock panel and red warning. `build()` and `ui_init()` run on the main task's
+  3.5 KB stack: keep big buffers static and fill heavy views with `lv_async_call()`
+- `stats.c`: the Tab5's own numbers (processor load from FreeRTOS run-time counters, chip temperature, RAM, Wi-Fi)
+  and 6 hours of 10-minute history (Pi processor fed by ui.c, Tab5 processor and battery). Asks the C6 for the
+  signal only while connected: asking earlier made esp_hosted free a buffer twice
 - `remote.c`: web server (info, log, screenshot, camera, scroll, rotate, OTA); `orient.c`: BMI270 orientation
 - `sdcard.c`: microSD mount after Wi-Fi (shares the SD host with the C6: card slot 0, C6 slot 1)
 - `camera.c`: front camera through esp_video (V4L2), opened only while watched, turned with the PPA to the screen
@@ -46,6 +54,11 @@ since a broken push reaches the device (a build that cannot get online rolls bac
 - `creds.c`: private settings from secrets.h (Wi-Fi, OTA key, homepi address, forecast location), kept in NVS for builds without it (GitHub's releases)
 - `events.c`: numbered events (NVS seq, SD `/sdcard/tab5/events.jsonl`, last 64 in PSRAM) for `GET /events.json`;
   homepi turns them into Telegram alerts and `notifications.json` (Alerts pill, `SRC_ALERTS`)
+- `crash.c`: crash reports. Log lines, panic output (via `--wrap` of `esp_panic_handler` / `uart_hal_write_txfifo`) and a 2 s
+  heartbeat (uptime, memory) live in LP RAM (`RTC_NOINIT_ATTR`, uncached, survives every reset but power-on); the next start
+  writes `/sdcard/tab5/crashes/<event seq>.txt` and serves `GET /crash`. Change `MAGIC` when `keep_t` changes. Decode
+  backtraces with `riscv32-esp-elf-addr2line -pfiaC -e <ELF of that build>` (frame pointers on; the bootloader log is set
+  to warnings so the bootloader still fits its 24 KB)
 - `remote.c` `POST /update`: installs the `firmware-latest` GitHub release (`FIRMWARE_URL`) with esp_https_ota
 - `power.c`: Wi-Fi max power save, off while the camera or talk is in use. Processor at 360 MHz while the screen is
   lit: at 180 the display underruns ("can't fetch data from external memory fast enough" on serial) and the panel goes to one
@@ -69,7 +82,11 @@ since a broken push reaches the device (a build that cannot get online rolls bac
   custom-drawn object (61 objects took about 30 KB of internal memory). `ui_kit.h`: colours and helpers shared with `ui.c`
 - `battery.c`: coulomb-counted charge (NVS), draw per brightness/camera; INA226 battery reading, charging on (raw I2C to expander 0x44; never the driver, it resets the chip and powers off the C6)
 - `web/index.html`: the page served at `/` to browsers (relative links: homepi proxies it under the tailnet)
-- `fonts.c`: Tiny TTF fonts
+- `fonts.c`: Tiny TTF fonts; IBM Plex Mono (OFL, `fonts/IBMPlexMono-*`) is made on first use of Term (`fonts_mono_init()`),
+  the Living room sizes on first use of that size (`fonts_big_init()`)
+- `lv_psram.c`: LVGL allocates from PSRAM (`--wrap=lv_malloc_core` in CMakeLists.txt). Its small allocations (objects,
+  styles, an entry per glyph and kerning pair in every font) went to internal RAM and took 100 KB of it; with two
+  more font sizes the lowest free internal RAM fell to 16 KB. Keep new LVGL memory out of `heap_caps_malloc(...INTERNAL)`
 - `config.h`: non-secret settings; `secrets.h` (ignored) holds Wi-Fi, the OTA key, homepi's address and the forecast location
 
 ## Rules

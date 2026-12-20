@@ -30,6 +30,8 @@ lv_obj_t *ui_shown_object(void);
 void ui_force_rotation(int deg); /* -1: follow the motion sensor */
 /* Dashboard view by name: "bento", "board" or "words" (any case); false for an unknown name */
 bool ui_set_view(const char *name);
+/* "big" (Living room text size) or "normal"; applied on the next tick */
+bool ui_set_size(const char *name);
 const char *ui_view_name(void);
 int ui_rotation_deg(void);
 /* The backlight is off to save the battery (Settings: screen off on battery); any task */

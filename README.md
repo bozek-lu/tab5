@@ -152,11 +152,13 @@ changes. It runs a small web server on port 80 (LAN only):
 | `GET /status.json` | the same as JSON (homepi reads it for its Tab5 tile) |
 | `GET /screenshot.jpg` | the screen as JPEG from the P4's hardware encoder (`?q=` quality) |
 | `GET /log` | recent log lines |
+| `GET /crash` | the newest crash report: how the last crash or watchdog restart happened, panic output with backtrace, the last ~12 KB of log before it, memory and the recent starts. All reports: `/sd/tab5/crashes/<event number>.txt` (newest 30) |
+| `POST /crash/test?kind=` | crash on purpose to check the reports (`X-Token`): `panic`, `spin` (interrupt watchdog) or `hang` (interrupts off: hardware watchdog) |
 | `GET /screenshot` | the screen as BMP (half size; `?full=1` for full) |
 | `POST /sd/format` | format an unreadable SD card as FAT32 on the next boot (`X-Token`) |
 | `POST /scroll?y=` | scroll the dashboard to a position; `?dy=` scrolls by that much (the open details panel, else the dashboard) |
 | `POST /rotate?deg=` | `0`, `90`, `180`, `270` or `auto` |
-| `POST /view?name=` | dashboard view: `bento`, `board` or `words` (the same as the switch on the screen) |
+| `POST /view?name=` | dashboard view: `bento`, `term` or `words`; `size=big` or `size=normal` switches the Living room text size (the same as the switch on the screen) |
 | `GET /sd/...` | files on the microSD card (FAT32; exFAT is not supported); a folder lists `name<TAB>size` |
 | `GET /camera.jpg` | one 1600×1200 photo from the front camera (`?q=` quality, default 92; 403 while locked) |
 | `GET /camera.mjpg` | live camera, MJPEG at about 5–6 fps (`?q=` quality); one viewer at a time |

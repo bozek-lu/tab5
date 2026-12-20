@@ -34,6 +34,7 @@
 #include "lwip/inet.h"
 #include "esp_crt_bundle.h"
 #include "esp_https_ota.h"
+#include "crash.h"
 #include "events.h"
 #include "lwip/sockets.h"
 
@@ -68,6 +69,7 @@ static int log_vprintf(const char *fmt, va_list ap)
 			}
 		}
 		portEXIT_CRITICAL_SAFE(&s_ring_lock);
+		crash_log(line, n); /* survives a crash; the ring above does not */
 	}
 	return s_orig_vprintf(fmt, ap);
 }
@@ -610,6 +612,36 @@ static esp_err_t log_get(httpd_req_t *req)
 	return err;
 }
 
+/* GET /crash: the newest crash report (crash.c); older ones under /sd/tab5/crashes/ */
+static esp_err_t crash_get(httpd_req_t *req)
+{
+	char *report = crash_latest_report();
+	if (!report) {
+		return send_text(req, "No crash report: no crash or watchdog restart since the reports began.\n");
+	}
+	httpd_resp_set_type(req, "text/plain; charset=utf-8");
+	esp_err_t err = httpd_resp_send(req, report, HTTPD_RESP_USE_STRLEN);
+	free(report);
+	return err;
+}
+
+/* POST /crash/test?kind=panic|spin|hang (X-Token): crash on purpose, to check the reports */
+static esp_err_t crash_test_post(httpd_req_t *req)
+{
+	if (!token_ok(req)) {
+		return ESP_FAIL;
+	}
+	char query[40] = "", kind[8] = "";
+	httpd_req_get_url_query_str(req, query, sizeof query);
+	httpd_query_key_value(query, "kind", kind, sizeof kind);
+	if (strcmp(kind, "panic") != 0 && strcmp(kind, "spin") != 0 && strcmp(kind, "hang") != 0) {
+		httpd_resp_set_status(req, "400 Bad Request");
+		return send_text(req, "kind=panic, spin or hang\n");
+	}
+	crash_test(kind);
+	return send_text(req, "crashing in half a second\n");
+}
+
 static void put16(uint8_t *p, uint16_t v)
 {
 	p[0] = v;
@@ -705,10 +737,11 @@ static esp_err_t rotate_post(httpd_req_t *req)
 
 static esp_err_t view_post(httpd_req_t *req)
 {
-	char raw[16] = "";
+	char raw[16] = "", size[16] = "";
 	query_int(req, "name", -1, raw, sizeof raw);
-	if (!ui_set_view(raw)) {
-		httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "name=bento|board|words");
+	query_int(req, "size", -1, size, sizeof size);
+	if ((!*raw && !*size) || (*raw && !ui_set_view(raw)) || (*size && !ui_set_size(size))) {
+		httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "name=bento|term|words, size=normal|big");
 		return ESP_FAIL;
 	}
 	return send_text(req, "ok\n");
@@ -804,6 +837,8 @@ esp_err_t remote_start(void)
 	const httpd_uri_t uris[] = {
 		{.uri = "/", .method = HTTP_GET, .handler = info_get},
 		{.uri = "/log", .method = HTTP_GET, .handler = log_get},
+		{.uri = "/crash", .method = HTTP_GET, .handler = crash_get},
+		{.uri = "/crash/test", .method = HTTP_POST, .handler = crash_test_post},
 		{.uri = "/screenshot", .method = HTTP_GET, .handler = screenshot_get},
 		{.uri = "/screenshot.jpg", .method = HTTP_GET, .handler = screenshot_jpg_get},
 		{.uri = "/status.json", .method = HTTP_GET, .handler = status_json_get},
