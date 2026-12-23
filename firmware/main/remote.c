@@ -19,6 +19,8 @@
 #include "freertos/FreeRTOS.h"
 #include "lvgl.h"
 #include "battery.h"
+#include "offline.h"
+#include "orient.h"
 #include "piano.h"
 #include "power.h"
 #include "cJSON.h"
@@ -152,7 +154,7 @@ static esp_err_t screenshot_jpg_get(httpd_req_t *req)
 {
 	lv_draw_buf_t *snap = NULL;
 	if (bsp_display_lock(3000)) { /* never forever: this task also serves updates */
-		snap = lv_snapshot_take(ui_shown_object(), LV_COLOR_FORMAT_RGB888);
+		snap = ui_snapshot();
 		bsp_display_unlock();
 	}
 	if (!snap) {
@@ -391,6 +393,12 @@ static esp_err_t status_json_get(httpd_req_t *req)
 	cJSON_AddStringToObject(j, "sd", sd);
 	cJSON_AddBoolToObject(j, "camera_live", camera_live());
 	cJSON_AddBoolToObject(j, "screen_off", ui_screen_dark());
+	float ax, ay, az;
+	orient_accel(&ax, &ay, &az);
+	cJSON_AddBoolToObject(j, "face_down", orient_face_down());
+	cJSON_AddStringToObject(j, "homepi", ui_homepi_state());
+	cJSON_AddNumberToObject(j, "songs_on_card", offline_song_count());
+	cJSON_AddNumberToObject(j, "accel_z", roundf(az * 100) / 100);
 	cJSON_AddNumberToObject(j, "cpu_mhz", power_cpu_mhz());
 	cJSON_AddStringToObject(j, "wifi_power_save", power_wifi_ps());
 	cJSON_AddBoolToObject(j, "camera_blocked", camera_blocked());
@@ -398,7 +406,7 @@ static esp_err_t status_json_get(httpd_req_t *req)
 	cJSON *tj = cJSON_AddObjectToObject(j, "talk");
 	cJSON_AddBoolToObject(tj, "connected", tk.connected);
 	cJSON_AddBoolToObject(tj, "mic", tk.mic);
-	cJSON_AddBoolToObject(tj, "do_not_disturb", tk.off);
+	cJSON_AddBoolToObject(tj, "do_not_disturb", tk.off || tk.quiet);
 	cJSON_AddNumberToObject(tj, "volume", tk.volume);
 	piano_info_t pn = piano_info();
 	cJSON *pj = cJSON_AddObjectToObject(j, "piano");
@@ -538,6 +546,11 @@ static esp_err_t sd_get(httpd_req_t *req)
 		return send_text(req, "bad path\n");
 	}
 	snprintf(path, sizeof path, "%s%.*s", BSP_SD_MOUNT_POINT, (int)len, rel);
+	/* the saved dashboard data holds the budget (offline.c); FAT ignores case and trailing dots, so look for the name */
+	if (strcasestr(path, "/" OFFLINE_DATA_NAME)) {
+		httpd_resp_set_status(req, "403 Forbidden");
+		return send_text(req, "private\n");
+	}
 	while (strlen(path) > strlen(BSP_SD_MOUNT_POINT) && path[strlen(path) - 1] == '/') {
 		path[strlen(path) - 1] = '\0';
 	}
@@ -658,7 +671,7 @@ static esp_err_t screenshot_get(httpd_req_t *req)
 {
 	lv_draw_buf_t *snap = NULL;
 	if (bsp_display_lock(3000)) { /* never forever: this task also serves updates */
-		snap = lv_snapshot_take(ui_shown_object(), LV_COLOR_FORMAT_RGB888);
+		snap = ui_snapshot();
 		bsp_display_unlock();
 	}
 	if (!snap) {

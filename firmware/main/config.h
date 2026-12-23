@@ -26,6 +26,8 @@
 #define HOMEPI_TALK_PORT   8099                  /* walkie-talkie relay (talk.c) */
 
 #define REFRESH_SECONDS   30
+#define OFFLINE_SAVE_SECONDS 600 /* the copy of the data on the SD card (offline.c) */
+#define OFFLINE_MOUNT_SECONDS 20 /* no Wi-Fi by then: show what the card has */
 
 /* Hourly/daily forecast straight from Open-Meteo for HOME_LATITUDE/HOME_LONGITUDE (secrets.h); a printf format */
 #define FORECAST_URL "https://api.open-meteo.com/v1/forecast?latitude=%s&longitude=%s" \
@@ -73,3 +75,5 @@
 #define IMU_ROT_X_NEG 270 /* lying in landscape reads x = -1 g; 90 showed upside down */
 #define IMU_ROT_Y_POS 0
 #define IMU_ROT_Y_NEG 180
+/* Sign of the accelerometer's z axis when the Tab5 lies on its screen: leaning back on a stand reads z = -0.18 */
+#define IMU_FACE_DOWN_Z 1

@@ -22,6 +22,7 @@ typedef struct {
 	bool mic;          /* our microphones are on */
 	int level;         /* 0-100, what they hear */
 	bool off;          /* do not disturb (kept in NVS) */
+	bool quiet;        /* the same while the Tab5 lies on its screen (not kept) */
 	int volume;        /* 10-100 (kept in NVS) */
 	char note[96];     /* a short-lived message for the panel, "" if none */
 	int idle_s;        /* seconds since anyone talked */
@@ -35,3 +36,4 @@ bool talk_press(bool down);
 talk_info_t talk_info(void);
 void talk_set_volume(int volume); /* also plays a short sound at the new volume */
 void talk_set_off(bool off);
+void talk_set_quiet(bool quiet); /* lying face down: also cuts off whoever is talking */

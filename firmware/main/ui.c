@@ -25,6 +25,7 @@
 #include "talk.h"
 #include "camera.h"
 #include "fonts.h"
+#include "offline.h"
 #include "orient.h"
 #include "practice.h"
 #include "ui_kit.h"
@@ -56,6 +57,8 @@ typedef enum {
 	DET_ALERTS,
 	DET_TALK,
 	DET_SETTINGS,
+	DET_YEAR,
+	DET_GUEST,
 } detail_t;
 
 /* Three dashboards over the same data, switched with the pills at the bottom, in Settings or with POST /view */
@@ -90,7 +93,7 @@ static struct {
 	lv_obj_t *budget_title, *fin_updated, *month_out, *spend_bar, *spend_pct, *top_month, *last_month, *balance;
 	lv_obj_t *song_count, *song_title[TILE_SONGS], *song_meta[TILE_SONGS];
 	lv_obj_t *lotto_when, *lotto_prize, *lotto_euro, *lotto_last;
-	lv_obj_t *claude, *pandora, *receipts, *devices, *alerts, *alerts_dot, *talk, *talk_dot, *meals, *meals_dot;
+	lv_obj_t *claude, *pandora, *receipts, *devices, *alerts, *alerts_dot, *talk, *talk_dot, *meals, *meals_dot, *year;
 	bool landscape;
 } ui;
 
@@ -222,7 +225,57 @@ static lv_obj_t *stat_box(lv_obj_t *parent, int x, int y, int w, const char *cap
 
 static const cJSON *doc(homepi_src_t s)
 {
-	return s_docs ? s_docs->doc[s] : NULL;
+	if (!s_docs) {
+		return NULL;
+	}
+	if (s == SRC_DIET && s_docs->doc[s]) { /* it says "today": an older day's menu would be wrong */
+		time_t now = time(NULL), at = s_docs->ok_at[s];
+		struct tm a, b;
+		localtime_r(&now, &a);
+		localtime_r(&at, &b);
+		if (a.tm_year >= 124 && b.tm_year >= 124 && now - at > 3 * REFRESH_SECONDS && a.tm_yday != b.tm_yday) {
+			return NULL;
+		}
+	}
+	return s_docs->doc[s];
+}
+
+/* Is homepi answering? Offline: what the screen shows is old, from memory or from the SD card (offline.c) */
+typedef enum { PI_WAITING, PI_OK, PI_OFFLINE } pi_state_t;
+
+static pi_state_t pi_state(void)
+{
+	time_t at = s_docs ? s_docs->ok_at[SRC_STATUS] : 0;
+	if (at && !s_docs->saved[SRC_STATUS] && time(NULL) - at <= 3 * REFRESH_SECONDS) {
+		return PI_OK;
+	}
+	/* no failure yet: just started, back from practice (no fetching meanwhile), or the clock was set */
+	return s_docs && (s_docs->failed[SRC_STATUS] || (at && tab5_wifi_state() != WIFI_STATE_CONNECTED)) ? PI_OFFLINE : PI_WAITING;
+}
+
+const char *ui_homepi_state(void)
+{
+	static const char *const NAME[] = {"waiting", "ok", "offline"};
+	return NAME[pi_state()];
+}
+
+/* When old data is from: "18:42", or "22 Dec" for another day (or while the clock is not set) */
+static void data_age(homepi_src_t s, char *out, size_t size)
+{
+	static const char *const MON[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+	time_t now = time(NULL), at = s_docs->ok_at[s];
+	struct tm a, b;
+	localtime_r(&now, &a);
+	localtime_r(&at, &b);
+	out[0] = '\0';
+	if (b.tm_year < 124) {
+		return; /* came in before the clock was set */
+	}
+	if (a.tm_year == b.tm_year && a.tm_yday == b.tm_yday) {
+		snprintf(out, size, "%02d:%02d", b.tm_hour, b.tm_min);
+	} else {
+		snprintf(out, size, "%d %s", b.tm_mday, MON[b.tm_mon]);
+	}
 }
 
 /* The Pi's own LAN traffic (eth* / en* / wl* interfaces, both ways) in bytes per second, for its details panel, from
@@ -276,8 +329,8 @@ static void internet_update(void)
 {
 	static char seen[8];
 	const cJSON *s = doc(SRC_STATUS);
-	if (!s || !strcmp(seen, jstr(s, "updated"))) {
-		return; /* the same minute as last time: status.json is written once a minute, fetched twice */
+	if (!s || s_docs->saved[SRC_STATUS] || !strcmp(seen, jstr(s, "updated"))) {
+		return; /* old data from the card, or the same minute as last time: status.json is written once a minute, fetched twice */
 	}
 	strlcpy(seen, jstr(s, "updated"), sizeof seen);
 	s_inet_ms = (float)jnum(s, "internet_ms", -1);
@@ -627,6 +680,9 @@ static lv_obj_t *build_pills(lv_obj_t *p, int x, int y, int w)
 	/* only while Pandora has flagged something in the last day */
 	ui.alerts = pill(r, 46, &ui.alerts_dot, DET_ALERTS);
 	lv_obj_add_flag(lv_obj_get_parent(ui.alerts), LV_OBJ_FLAG_HIDDEN);
+	/* December and January, when homepi has the year in review open */
+	ui.year = pill(r, 46, NULL, DET_YEAR);
+	lv_obj_add_flag(lv_obj_get_parent(ui.year), LV_OBJ_FLAG_HIDDEN);
 	/* the next meal; the whole menu is in its details */
 	if (diet_shown()) {
 		ui.meals = pill(r, 46, &ui.meals_dot, DET_DIET);
@@ -634,6 +690,9 @@ static lv_obj_t *build_pills(lv_obj_t *p, int x, int y, int w)
 	}
 	ui.talk = pill(r, 46, &ui.talk_dot, DET_TALK);
 	lv_label_set_text(ui.talk, "Talk");
+	if (!term) { /* Term has it behind the header's Wi-Fi pill, so its bar stays one line */
+		lv_label_set_text(pill(r, 46, NULL, DET_GUEST), "Guest Wi-Fi");
+	}
 	if (term) { /* a separator after the windows, as in tmux */
 		text(r, font_mono_20, C_LINE, 0, 0, "│");
 	}
@@ -674,11 +733,6 @@ static void close_detail_async(void *arg)
 	close_detail(NULL);
 }
 
-static void open_camera_async(void *arg)
-{
-	open_detail(DET_CAMERA);
-}
-
 /* Camera panel buttons: user data 1 = lock, 0 = unlock, 2 = keep as it is (just close) */
 static void cam_choice_cb(lv_event_t *e)
 {
@@ -692,10 +746,15 @@ static void cam_choice_cb(lv_event_t *e)
 	lv_async_call(close_detail_async, NULL); /* not from inside the panel's own event */
 }
 
-/* "Camera: ..." row in the Tab5 details opens the camera panel */
-static void cam_row_cb(lv_event_t *e)
+static void open_detail_async(void *arg)
 {
-	lv_async_call(open_camera_async, NULL);
+	open_detail((detail_t)(intptr_t)arg);
+}
+
+/* A row in the Tab5 details that opens another panel (user data) */
+static void link_row_cb(lv_event_t *e)
+{
+	lv_async_call(open_detail_async, lv_event_get_user_data(e));
 }
 
 static void cam_block_cb(lv_event_t *e)
@@ -1084,6 +1143,11 @@ static void detail_piano(void)
 	free(songs);
 	if (n == 0) {
 		d_text("No songs.", C_MUTED);
+	} else if (offline_song_count() > 0) {
+		char note[96];
+		int on_card = LV_MIN(offline_song_count(), n);
+		snprintf(note, sizeof note, "%d of %d on the SD card: these also play when homepi is off.", on_card, n);
+		d_text(note, C_MUTED);
 	}
 }
 
@@ -1257,6 +1321,100 @@ static void detail_camera(void)
 	}
 }
 
+/* The year in review: homepi (year_review.py) decides the sections and their label / value rows */
+static void detail_year(void)
+{
+	const cJSON *y = doc(SRC_YEAR), *sec, *it;
+	if (!cJSON_IsTrue(cJSON_GetObjectItem(y, "available"))) {
+		d_text("Open from 1 December to 31 January.", C_MUTED);
+		return;
+	}
+	cJSON_ArrayForEach(sec, cJSON_GetObjectItem(y, "sections"))
+	{
+		d_heading(jstr(sec, "title"));
+		cJSON_ArrayForEach(it, cJSON_GetObjectItem(sec, "rows"))
+		{
+			const char *label = cJSON_GetStringValue(cJSON_GetArrayItem(it, 0));
+			d_kv(label ? label : "", cJSON_GetStringValue(cJSON_GetArrayItem(it, 1)));
+		}
+	}
+}
+
+/* ---------- guest Wi-Fi code ---------- */
+
+#define GUEST_BOX      400
+#define GUEST_CLOSE_MS (2 * 60 * 1000)
+
+/* Over the code in screenshots (ui_snapshot()): the password must not leave through the network */
+static lv_obj_t *s_qr_cover;
+
+static void qr_cover_gone(lv_event_t *e)
+{
+	s_qr_cover = NULL;
+}
+
+/* Append s to a Wi-Fi code, with a backslash before the characters that mean something in it */
+static void wifi_escape(char *out, size_t size, const char *s)
+{
+	size_t n = strlen(out);
+	for (; *s && n + 3 < size; s++) {
+		if (strchr("\\;,:\"", *s)) {
+			out[n++] = '\\';
+		}
+		out[n++] = *s;
+	}
+	out[n] = 0;
+}
+
+static void detail_guest(void)
+{
+	bool own = creds_guest_ssid()[0];
+	const char *ssid = own ? creds_guest_ssid() : creds_ssid();
+	const char *pass = own ? creds_guest_password() : creds_password();
+	if (!*ssid) {
+		d_text("Wi-Fi is not set up on this Tab5.", C_MUTED);
+		return;
+	}
+	char code[400];
+	snprintf(code, sizeof code, "WIFI:T:%s;S:", *pass ? "WPA" : "nopass");
+	wifi_escape(code, sizeof code, ssid);
+	if (*pass) {
+		strlcat(code, ";P:", sizeof code);
+		wifi_escape(code, sizeof code, pass);
+	}
+	strlcat(code, ";;", sizeof code);
+
+	lv_obj_t *r = row(s_body, 32);
+	lv_obj_set_width(r, lv_pct(100));
+	lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW_WRAP);
+	lv_obj_set_style_pad_row(r, 20, 0);
+	lv_obj_t *b = box(r, 0, 0, GUEST_BOX, GUEST_BOX, lv_color_white(), 16);
+	lv_obj_t *qr = lv_qrcode_create(b);
+	lv_qrcode_set_size(qr, GUEST_BOX - 48); /* the white border is part of the code */
+	lv_result_t ok = lv_qrcode_update(qr, code, strlen(code));
+	memset(code, 0, sizeof code);
+	lv_obj_center(qr);
+	s_qr_cover = box(b, 0, 0, GUEST_BOX, GUEST_BOX, lv_color_white(), 16);
+	lv_obj_add_event_cb(s_qr_cover, qr_cover_gone, LV_EVENT_DELETE, NULL);
+	lv_obj_center(text(s_qr_cover, font_20, lv_color_black(), 0, 0, "Hidden in screenshots"));
+	lv_obj_add_flag(s_qr_cover, LV_OBJ_FLAG_HIDDEN);
+
+	lv_obj_t *col = lv_obj_create(r);
+	lv_obj_remove_style_all(col);
+	passive(col);
+	lv_obj_set_size(col, 400, LV_SIZE_CONTENT);
+	lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_style_pad_row(col, 14, 0);
+	text(col, font_26, C_TEXT, 0, 0, ssid);
+	lv_obj_t *l = text(col, font_20, C_TEXT, 0, 0,
+	                   ok == LV_RESULT_OK ? "Point a phone's camera at the code and tap the message to join."
+	                                      : "The code could not be drawn.");
+	lv_obj_set_width(l, lv_pct(100));
+	lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_WRAP);
+	l = text(col, font_17, C_MUTED, 0, 0, "Closes by itself after 2 minutes.");
+	lv_obj_set_width(l, lv_pct(100));
+}
+
 /* ---------- walkie-talkie (talk.c) ---------- */
 
 static bool s_talk_auto; /* the panel opened by itself because someone started talking */
@@ -1417,11 +1575,8 @@ static void detail_talk(void)
 	talk_update();
 }
 
-static void detail_device(void)
+static void link_row(const char *label, detail_t d)
 {
-	char buf[160];
-	/* Camera row: opens the camera panel (lock / unlock) */
-	bool locked = camera_blocked();
 	lv_obj_t *b = lv_obj_create(s_body);
 	lv_obj_remove_style_all(b);
 	lv_obj_set_size(b, lv_pct(100), LV_SIZE_CONTENT);
@@ -1434,11 +1589,15 @@ static void detail_device(void)
 	lv_obj_set_style_border_color(b, C_LINE, 0);
 	lv_obj_set_style_border_width(b, 1, 0);
 	lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
-	lv_obj_add_event_cb(b, cam_row_cb, LV_EVENT_CLICKED, NULL);
-	lv_obj_t *l = lv_label_create(b);
-	lv_obj_set_style_text_font(l, font_20, 0);
-	lv_obj_set_style_text_color(l, C_TEXT, 0);
-	lv_label_set_text(l, locked ? "Camera: locked  ›" : "Camera: unlocked  ›");
+	lv_obj_add_event_cb(b, link_row_cb, LV_EVENT_CLICKED, (void *)(intptr_t)d);
+	text(b, font_20, C_TEXT, 0, 0, label);
+}
+
+static void detail_device(void)
+{
+	char buf[160];
+	link_row(camera_blocked() ? "Camera: locked  ›" : "Camera: unlocked  ›", DET_CAMERA);
+	link_row("Guest Wi-Fi code  ›", DET_GUEST);
 	struct tm tm;
 	if (time_ok(&tm)) {
 		strftime(buf, sizeof buf, "%Y-%m-%d %H:%M:%S (synced over NTP)", &tm);
@@ -1511,7 +1670,9 @@ static void detail_sources(void)
 	for (int i = 0; i < SRC_COUNT; i++) {
 		struct tm tm;
 		localtime_r(&s_docs->ok_at[i], &tm);
-		if (!s_docs->ok_at[i]) {
+		if (s_docs->saved[i]) {
+			snprintf(buf, sizeof buf, "from the SD card, %d.%02d. %02d:%02d", tm.tm_mday, tm.tm_mon + 1, tm.tm_hour, tm.tm_min);
+		} else if (!s_docs->ok_at[i]) {
 			snprintf(buf, sizeof buf, s_docs->failed[i] ? "failing, never loaded" : "not loaded yet");
 		} else if (s_docs->failed[i]) {
 			snprintf(buf, sizeof buf, "failing, last good %02d:%02d", tm.tm_hour, tm.tm_min);
@@ -2020,6 +2181,20 @@ static void detail_hero(detail_t d)
 		d_meter(h, "Of last month", pct, c, pct > 100 ? C_WARN : C_ACCENT);
 		break;
 	}
+	case DET_YEAR: {
+		const cJSON *y = doc(SRC_YEAR), *months = cJSON_GetObjectItem(y, "months");
+		if (!*jstr(y, "value")) return;
+		lv_obj_t *h = d_hero(jstr(y, "value"), jstr(y, "unit"), jstr(y, "sub"), C_ACCENT);
+		float v[12], peak = 1;
+		int n = cJSON_GetArraySize(months);
+		for (int i = 0; i < 12; i++) {
+			const cJSON *it = cJSON_GetArrayItem(months, i);
+			v[i] = i < n && cJSON_IsNumber(it) ? it->valuedouble : -1;
+			peak = v[i] > peak ? v[i] : peak;
+		}
+		d_graph(h, v, 12, peak, C_ACCENT, "spending by month, January to December");
+		break;
+	}
 	case DET_LOTTO: {
 		const cJSON *l = doc(SRC_LOTTO);
 		if (!l) return;
@@ -2078,7 +2253,7 @@ static const char *const DETAIL_TITLE[] = {
 	[DET_PI] = "Raspberry Pi",      [DET_CLAUDE] = "Claude",            [DET_BUDGET] = "Budget",
 	[DET_PIANO] = "Piano songs",    [DET_PANDORA] = "Pandora",          [DET_LOTTO] = "Lotto",
 	[DET_RECEIPTS] = "Receipts",    [DET_DEVICES] = "Devices on the LAN", [DET_DIET] = "Diet", [DET_CAMERA] = "Camera", [DET_ALERTS] = "Alerts", [DET_SETTINGS] = "Settings",
-	[DET_TALK] = "Talk",
+	[DET_TALK] = "Talk", [DET_YEAR] = "Year in review", [DET_GUEST] = "Guest Wi-Fi",
 };
 
 static void open_detail(detail_t d)
@@ -2150,6 +2325,8 @@ static void open_detail(detail_t d)
 	case DET_TALK: detail_talk(); break;
 	case DET_DIET: detail_diet(); break;
 	case DET_SETTINGS: detail_settings(); break;
+	case DET_YEAR: detail_year(); break;
+	case DET_GUEST: detail_guest(); break;
 	default: break;
 	}
 	ESP_LOGI(TAG, "opened details: %s", DETAIL_TITLE[d]);
@@ -3375,6 +3552,18 @@ static void words_write(void)
 		}
 		words_add(b, C_TEXT, DET_NONE);
 	}
+	bool offline = pi_state() == PI_OFFLINE, old = offline || (s_docs && s_docs->saved[SRC_STATUS]);
+	if (offline) {
+		char age[16];
+		data_age(SRC_STATUS, age, sizeof age);
+		words_part("homepi is offline", *age ? "," : ".", C_BAD, DET_SOURCES);
+		if (*age) {
+			snprintf(b, sizeof b, " so this is from %s. ", age);
+			words_add(b, C_TEXT, DET_NONE);
+		} else {
+			words_add(" ", C_TEXT, DET_NONE);
+		}
+	}
 	if (s && *jstr(s, "weather_temp")) {
 		char temp[48], sub[160], rain[24];
 		weather_text(s, temp, sizeof temp, sub, sizeof sub, rain, sizeof rain);
@@ -3404,7 +3593,7 @@ static void words_write(void)
 	}
 	if (s_set.big) { /* only a Pi in trouble after the money */
 		char why[64];
-		if (s && pi_trouble(why, sizeof why)) {
+		if (s && !old && pi_trouble(why, sizeof why)) {
 			words_add("The Pi needs a look: ", C_TEXT, DET_NONE);
 			words_part(why, ".", C_BAD, DET_PI);
 		}
@@ -3424,7 +3613,7 @@ static void words_write(void)
 		words_part(prize, ".", C_ACCENT, DET_LOTTO);
 		words_add(" ", C_TEXT, DET_NONE);
 	}
-	if (s) {
+	if (s && !old) { /* old news about the Pi and who is home says nothing */
 		char why[64];
 		bool bad = pi_trouble(why, sizeof why);
 		words_add(bad ? "The Pi needs a look: " : "The Pi is ", C_TEXT, DET_NONE);
@@ -3606,6 +3795,15 @@ static void refresh_shared(void)
 		snprintf(buf, sizeof buf, "Claude · session %s · week %s", jstr(s, "claude_5h_left"),
 		         jstr(s, "claude_week_left"));
 		set(ui.claude, buf);
+	}
+
+	const cJSON *yr = doc(SRC_YEAR);
+	if (ui.year) {
+		bool open = cJSON_IsTrue(cJSON_GetObjectItem(yr, "available"));
+		if (open) {
+			set(ui.year, jstr(yr, s_view == VIEW_TERM ? "year" : "title")); /* Term's bar stays one line */
+		}
+		lv_obj_set_flag(lv_obj_get_parent(ui.year), LV_OBJ_FLAG_HIDDEN, !open);
 	}
 
 	/* Alerts: notifications.json {"items":[{"when","level","text"}...]}, newest first, last 24 h */
@@ -3840,8 +4038,29 @@ static void screen_dark(bool dark, const char *why)
 	ESP_LOGI(TAG, "screen %s: %s, processor %d MHz", dark ? "off" : "on", why, power_cpu_mhz());
 }
 
+/* Lying on its screen: quiet, and dark even on power (not while the camera is watched, whose warning stays on, nor
+ * during practice). Picking it up brings both back; the Do not disturb setting itself is left alone. */
+static void face_down_update(void)
+{
+	static bool was;
+	bool down = orient_face_down();
+	if (down != was) {
+		was = down;
+		talk_set_quiet(down);
+		if (!down) {
+			s_needed_at = lv_tick_get();
+			screen_dark(false, "picked up");
+		}
+	}
+}
+
 static void screen_off_update(void)
 {
+	face_down_update();
+	if (orient_face_down() && !(camera_live() && !camera_blocked()) && !practice_active()) {
+		screen_dark(true, "face down");
+		return;
+	}
 	talk_info_t tk = talk_info();
 	const char *why = battery_info().state != BATT_DISCHARGING ? "on power"
 	                  : camera_live() && !camera_blocked()      ? "camera"
@@ -3865,6 +4084,9 @@ bool ui_screen_dark(void)
 static void tick(lv_timer_t *t)
 {
 	screen_off_update();
+	if (s_detail == DET_GUEST && lv_display_get_inactive_time(s_disp) > GUEST_CLOSE_MS) {
+		close_detail(NULL);
+	}
 	int want = s_forced >= 0 ? s_forced : orient_rotation();
 	if (want >= 0 && want != s_rot) {
 		apply_rotation(want);
@@ -3950,16 +4172,22 @@ static void tick(lv_timer_t *t)
 	default: set_dot(ui.wifi_dot, C_MUTED); lv_label_set_text(ui.wifi, "Wi-Fi off");
 	}
 
-	time_t now = time(NULL), at = s_docs->ok_at[SRC_STATUS];
-	if (!at) {
+	switch (pi_state()) {
+	case PI_OK: set_dot(ui.pi_dot, C_OK); set_if_changed(ui.pi, "homepi"); break;
+	case PI_WAITING:
 		set_dot(ui.pi_dot, C_WARN);
-		lv_label_set_text(ui.pi, "homepi…");
-	} else if (now - at <= 3 * REFRESH_SECONDS) {
-		set_dot(ui.pi_dot, C_OK);
-		lv_label_set_text(ui.pi, "homepi");
-	} else {
+		set_if_changed(ui.pi, "homepi…");
+		if (s_docs->saved[SRC_STATUS]) set_dot(ui.containers_dot, C_MUTED);
+		break;
+	case PI_OFFLINE: {
+		char age[16], off[40];
+		data_age(SRC_STATUS, age, sizeof age);
+		snprintf(off, sizeof off, *age ? "offline · %s" : "homepi offline", age);
 		set_dot(ui.pi_dot, C_BAD);
-		lv_label_set_text(ui.pi, "homepi offline");
+		set_dot(ui.containers_dot, C_MUTED); /* nobody knows what runs now */
+		set_if_changed(ui.pi, off);
+		break;
+	}
 	}
 }
 
@@ -3972,6 +4200,9 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
 {
 	static lv_indev_state_t last;
 	s_touch_read(indev, data);
+	if (orient_face_down()) {
+		data->state = LV_INDEV_STATE_RELEASED; /* the table is not a finger */
+	}
 	if (data->state == LV_INDEV_STATE_PRESSED && last != LV_INDEV_STATE_PRESSED) {
 		ESP_LOGI(TAG, "touch at panel %d,%d", (int)data->point.x, (int)data->point.y);
 		if (s_dark) {
@@ -3992,6 +4223,18 @@ lv_obj_t *ui_shown_object(void)
 		return s_cam_warn;
 	}
 	return lv_screen_active();
+}
+
+lv_draw_buf_t *ui_snapshot(void)
+{
+	if (s_qr_cover) {
+		lv_obj_remove_flag(s_qr_cover, LV_OBJ_FLAG_HIDDEN);
+	}
+	lv_draw_buf_t *snap = lv_snapshot_take(ui_shown_object(), LV_COLOR_FORMAT_RGB888);
+	if (s_qr_cover) {
+		lv_obj_add_flag(s_qr_cover, LV_OBJ_FLAG_HIDDEN);
+	}
+	return snap;
 }
 
 void ui_scroll_by(int dy)

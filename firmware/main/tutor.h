@@ -36,7 +36,7 @@ static inline uint64_t tutor_bit(int note)
 	return note >= SONG_LOW && note <= SONG_HIGH ? 1ULL << (note - SONG_LOW) : 0;
 }
 
-/* Load a song from homepi's song server and start it */
+/* Load a song from the SD card, or else from homepi's song server, and start it */
 void tutor_start(const char *file);
 void tutor_stop(void);
 void tutor_restart(void);

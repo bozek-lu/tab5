@@ -24,6 +24,7 @@ typedef enum {
 	SRC_DIET,       /* diet.json: today's and the next catering day's meals */
 	SRC_FORECAST,   /* Open-Meteo hourly + daily forecast (every 30 min) */
 	SRC_ALERTS,     /* notifications.json: what Pandora flagged (Tab5 camera, battery, updates, Pi trouble) */
+	SRC_YEAR,       /* year.json: the year in review, open in December and January */
 	SRC_NET,        /* Glances network: byte counters per interface, for the Pi's traffic graph */
 	SRC_COUNT
 } homepi_src_t;
@@ -32,6 +33,7 @@ typedef struct {
 	cJSON *doc[SRC_COUNT];   /* latest good copy, NULL until the first success */
 	time_t ok_at[SRC_COUNT]; /* when it last came in */
 	bool failed[SRC_COUNT];  /* the last attempt failed */
+	bool saved[SRC_COUNT];   /* from the SD card (offline.c): nothing came in since the start */
 } homepi_docs_t;
 
 extern const char *const HOMEPI_SRC_NAME[SRC_COUNT];
@@ -41,6 +43,9 @@ void homepi_fetch(cJSON *fresh[SRC_COUNT], bool tried[SRC_COUNT]);
 
 /** Move fetched documents into docs (hold the LVGL lock: the UI reads docs). */
 void homepi_merge(homepi_docs_t *docs, cJSON *fresh[SRC_COUNT], const bool tried[SRC_COUNT]);
+
+/** Put data saved on the card where nothing came in yet; takes over saved[] (hold the LVGL lock). */
+void homepi_restore(homepi_docs_t *docs, cJSON *saved[SRC_COUNT], const time_t at[SRC_COUNT]);
 
 /** A MIDI file from homepi's song server, malloc'd (caller frees); NULL when it did not arrive whole. */
 uint8_t *homepi_song(const char *file, size_t *size);

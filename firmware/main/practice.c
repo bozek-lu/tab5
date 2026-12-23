@@ -352,7 +352,7 @@ static void update_song(const piano_info_t *p)
 	const tutor_info_t *t = &s_tutor;
 	switch (t->state) {
 	case TUTOR_LOADING: strlcpy(buf, "Loading the song…", sizeof buf); break;
-	case TUTOR_FAILED: strlcpy(buf, "Could not load this song from homepi", sizeof buf); break;
+	case TUTOR_FAILED: strlcpy(buf, "Not on the SD card, and homepi does not answer", sizeof buf); break;
 	case TUTOR_EMPTY: strlcpy(buf, "This song has no notes for this hand", sizeof buf); break;
 	case TUTOR_PLAYING:
 		if (!p->connected) {

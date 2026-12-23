@@ -6,9 +6,17 @@
 #include "esp_log.h"
 #include "nvs.h"
 
+/* newer than some secrets.h files */
+#ifndef GUEST_SSID
+#define GUEST_SSID ""
+#endif
+#ifndef GUEST_PASSWORD
+#define GUEST_PASSWORD ""
+#endif
+
 static const char *TAG = "creds";
 
-enum { C_SSID, C_PASS, C_TOKEN, C_HOMEPI, C_LAT, C_LON, C_COUNT };
+enum { C_SSID, C_PASS, C_TOKEN, C_HOMEPI, C_LAT, C_LON, C_GUEST, C_GPASS, C_COUNT };
 
 static const struct {
 	const char *key;
@@ -21,6 +29,8 @@ static const struct {
 	[C_HOMEPI] = {"homepi", HOMEPI_HOST, "homepi.local"},
 	[C_LAT] = {"lat", HOME_LATITUDE, ""},
 	[C_LON] = {"lon", HOME_LONGITUDE, ""},
+	[C_GUEST] = {"guest", GUEST_SSID, ""},
+	[C_GPASS] = {"gpass", GUEST_PASSWORD, ""},
 };
 
 static char s_val[C_COUNT][80];
@@ -71,6 +81,8 @@ static void load(void)
 
 GETTER(creds_ssid, C_SSID)
 GETTER(creds_password, C_PASS)
+GETTER(creds_guest_ssid, C_GUEST)
+GETTER(creds_guest_password, C_GPASS)
 GETTER(creds_ota_token, C_TOKEN)
 GETTER(creds_homepi, C_HOMEPI)
 GETTER(creds_latitude, C_LAT)

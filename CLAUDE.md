@@ -52,6 +52,10 @@ since a broken push reaches the device (a build that cannot get online rolls bac
   signal only while connected: asking earlier made esp_hosted free a buffer twice
 - `remote.c`: web server (info, log, screenshot, camera, scroll, rotate, OTA); `orient.c`: BMI270 orientation
 - `sdcard.c`: microSD mount after Wi-Fi (shares the SD host with the C6: card slot 0, C6 slot 1)
+- `offline.c`: what works without homepi, on the card. `/sdcard/tab5/last.dat` (JSON, all sources but Glances load and network, every
+  10 min) is read in `card_start()` (main.c), at the latest 20 s after the start without Wi-Fi; `docs.saved[]` marks a source that
+  has not come in since. It has the budget: `/sd/` refuses it, keep the name 8.3 (a long name has a second, short one). `/sdcard/songs/`
+  mirrors `songs.json`; `index.json` there says which version. `tutor.c` takes the card's copy first. Never sync from an empty list
 - `camera.c`: front camera through esp_video (V4L2), opened only while watched, turned with the PPA to the screen
   rotation; lock in NVS, changed only by the touch screen (`real_touch()` in ui.c); `jpegenc.c`: shared hardware JPEG encoder
   (screenshots and camera). Tuning file: `firmware/camera/sc202cs.json` (neutral colour matrix, see README)
@@ -67,6 +71,12 @@ since a broken push reaches the device (a build that cannot get online rolls bac
 - `power.c`: Wi-Fi max power save, off while the camera or talk is in use. Processor at 360 MHz while the screen is
   lit: at 180 the display underruns ("can't fetch data from external memory fast enough" on serial) and the panel goes to one
   colour. With the backlight off it runs at 180; go back to 360 before switching the light on (`screen_dark()` in ui.c)
+- Face down (`orient_face_down()`, sign of z in `IMU_FACE_DOWN_Z`; ui.c `face_down_update()`): `talk_set_quiet()` and the
+  backlight off, also on power, and touches ignored. Not saved, and separate from the Do not disturb setting. The camera
+  warning and practice keep the screen on. `status.json` has `face_down` and `accel_z`
+- Guest Wi-Fi code (ui.c `detail_guest()`, `creds_guest_*`): every screenshot goes through `ui_snapshot()`, which covers the code
+  so the password never leaves over the network. Opened by a pill, in Term from the Wi-Fi pill's panel. Do not call `lv_snapshot_take()` elsewhere, and never log the code
+- Year in review (`detail_year()`, `SRC_YEAR`): homepi sends the sections and rows; the pill shows while `available` is true
 - Screen off (ui.c `screen_off_update()`): on battery the backlight goes off after the time in Settings (default `SCREEN_OFF_SECONDS`) without a touch, never
   while the camera is watched (the red warning must be seen), during talk or practice. The tap that wakes it presses nothing
 - `talk.c`: walkie-talkie with a browser through homepi (TCP :8099 to raspberry-projects `server/tab5/talk.py`, opened on

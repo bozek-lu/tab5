@@ -8,6 +8,13 @@
 #define WIFI_PASSWORD ""
 
 /*
+ * Network for the "Guest Wi-Fi" code. Best the router's separate guest network: people on the home one can also open
+ * homepi's dashboard. Empty = the code shares the network above.
+ */
+#define GUEST_SSID     ""
+#define GUEST_PASSWORD ""
+
+/*
  * Password for updates over Wi-Fi (POST /ota with header X-Token). Leave empty to turn OTA off.
  * Any long random string, e.g. python -c "import secrets; print(secrets.token_urlsafe(24))"
  */

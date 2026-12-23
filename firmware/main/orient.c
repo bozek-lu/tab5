@@ -13,6 +13,7 @@ static const char *TAG = "orient";
 
 static bmi270_handle_t *s_imu;
 static volatile int s_rotation = -1;
+static volatile bool s_face_down;
 static volatile float s_ax, s_ay, s_az;
 
 /*
@@ -31,6 +32,20 @@ static int rotation_for(float ax, float ay)
 	return -1; /* flat or in between: keep the current rotation */
 }
 
+/* Gravity straight through the screen for 1 s = put down on it; clearly lifted for 0.6 s = picked up */
+static void face_down_update(float az)
+{
+	static int same;
+	float down = az * IMU_FACE_DOWN_Z;
+	bool change = s_face_down ? down < 0.6f : down > 0.85f;
+	same = change ? same + 1 : 0;
+	if (same >= (s_face_down ? 3 : 5)) {
+		same = 0;
+		s_face_down = !s_face_down;
+		ESP_LOGI(TAG, "%s (accel z %.2f)", s_face_down ? "face down" : "picked up", az);
+	}
+}
+
 static void orient_task(void *arg)
 {
 	int candidate = -1, same = 0;
@@ -40,6 +55,7 @@ static void orient_task(void *arg)
 			s_ax = x;
 			s_ay = y;
 			s_az = z;
+			face_down_update(z);
 			int r = rotation_for(x, y);
 			same = (r == candidate) ? same + 1 : 0;
 			candidate = r;
@@ -81,6 +97,11 @@ esp_err_t orient_start(void)
 int orient_rotation(void)
 {
 	return s_rotation;
+}
+
+bool orient_face_down(void)
+{
+	return s_face_down;
 }
 
 void orient_accel(float *x, float *y, float *z)

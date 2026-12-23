@@ -112,6 +112,22 @@ void talk_set_off(bool off)
 	poke();
 }
 
+void talk_set_quiet(bool quiet)
+{
+	s_info.quiet = quiet;
+	if (quiet) {
+		s_incoming = false; /* play() throws away what is still buffered */
+	}
+	s_settings_changed = true;
+	ESP_LOGI(TAG, "quiet %s", quiet ? "on (face down)" : "off");
+	poke();
+}
+
+static bool silent(void)
+{
+	return s_info.off || s_info.quiet;
+}
+
 void talk_wake(void)
 {
 	s_wake = true;
@@ -205,6 +221,9 @@ static void play(void)
 	while (true) {
 		size_t got = xStreamBufferReceive(s_rx, pcm, sizeof pcm, pdMS_TO_TICKS(40));
 		if (got) {
+			if (s_info.quiet) {
+				continue; /* turned face down: stop now, not after the buffer */
+			}
 			write_mono(pcm, got / 2);
 			played++;
 		} else if (!s_incoming) {
@@ -323,7 +342,7 @@ static bool send_frame(char kind, const void *data, size_t len)
 static bool send_settings(void)
 {
 	char js[48];
-	int n = snprintf(js, sizeof js, "{\"off\":%s,\"volume\":%d}", s_info.off ? "true" : "false", s_info.volume);
+	int n = snprintf(js, sizeof js, "{\"off\":%s,\"volume\":%d}", silent() ? "true" : "false", s_info.volume);
 	return send_frame('H', js, n);
 }
 
@@ -424,7 +443,7 @@ static void handle(char kind, uint8_t *data, size_t len)
 		break;
 	}
 	case 'B':
-		if (s_info.off) {
+		if (silent()) {
 			break; /* homepi does not send it either */
 		}
 		portENTER_CRITICAL(&s_mux);

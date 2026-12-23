@@ -8,6 +8,11 @@ ESP32-C6 for Wi-Fi) that turns it into the always-on screen of **homepi**, the R
   budget, piano songs, and pills for Pandora, Lotto, receipts, the LAN and Claude. Every tile and pill
   opens a details panel; the page scrolls to the full diet menu for today and the next day.
 - **Turns with the device**: landscape or portrait, from the BMI270 motion sensor.
+- **Flip to silence**: put it face down and the screen goes off and nobody can talk to it; pick it up to undo both.
+- **Guest Wi-Fi**: a code on the screen that a phone's camera joins with. It is covered in screenshots and on the web
+  page, and closes after 2 minutes. Set `GUEST_SSID` / `GUEST_PASSWORD` in `secrets.h` to share a separate guest network:
+  people on the home one can also open homepi's dashboard, budget included.
+- **Year in review**: spending by month, shops, piano and more, open in December and January.
 - **Piano practice**: plug a USB MIDI piano (Yamaha EZ-310) into the USB-A port and tap Practice. Songs from
   homepi fall onto the keys, the piano lights what to play and the song waits for you; practice time is counted
   and every session saved as a MIDI file.
@@ -81,6 +86,9 @@ flowchart LR
 - **Photos.** Pandora's `/foto` takes a photo with the Tab5's camera (refused while it is locked on the
   device), with a button to keep it in the cat album. Its own photos do not raise an alert; the Tab5
   believes the name "Pandora" only from homepi's address, so nobody else can borrow it.
+- **Without homepi.** The Tab5 keeps the last data of every tile (every 10 minutes) and all piano songs on its SD card.
+  When the Pi or the Wi-Fi is down, also after a restart, it shows that data with its age ("offline · 18:42") and
+  practice still works. The data file includes the budget and is not encrypted; the web server does not hand it out.
 - **Updates.** GitHub Actions builds every push to `main` and publishes it as the release
   `firmware-latest`. At 03:30 Pandora compares it with what runs (`/status.json` `version`, the short
   commit) and, if it is newer, asks the Tab5 to install it (`POST /update`): the Tab5 downloads it
@@ -97,6 +105,7 @@ flowchart LR
 | CPU, memory | Glances `http://<homepi>:61208/api/4/quicklook` |
 | containers | Glances `http://<homepi>:61208/api/4/containers` |
 | piano songs | `http://<homepi>:8095/songs.json` |
+| year in review | `/status/year.json` (written by `year_review.py` in raspberry-projects) |
 | diet | `/status/diet.json` (written by `pi_status.py` in raspberry-projects) |
 | forecast | `https://api.open-meteo.com` (city-level coordinates), every 30 min |
 
@@ -177,7 +186,8 @@ piano tile and play. The sound comes from the piano; the Tab5 shows the keys abo
   or more go to the SD card: `/sdcard/piano/<date>_<time>.mid` and one line in `sessions.jsonl`
   (both under `GET /sd/piano/`). A running session is saved every minute.
 - The screen shows this session, today, the last 7 days and the latest sessions.
-- **Songs** (homepi's song server, newest first): tap one, choose both hands, right or left. The keys to play next
+- **Songs** (homepi's song server, newest first, copied to `/sdcard/songs/` within half a minute; songs removed on
+  homepi are removed there too): tap one, choose both hands, right or left. The keys to play next
   light up on the piano and on screen (right hand blue, left orange); the song goes on once all of them were pressed,
   not necessarily together. Right keys turn green, wrong ones red; **Go back** repeats the last 8 steps. The rules
   (hands, chords within 60 ms, folding into 61 keys) are those of the iPad tutor in raspberry-projects.

@@ -14,6 +14,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "homepi.h"
+#include "offline.h"
 #include "nvs_flash.h"
 #include "orient.h"
 #include "battery.h"
@@ -72,25 +73,45 @@ static void check_new_build(bool healthy)
 	}
 }
 
+/* After Wi-Fi, because both use the SD host (C6 on slot 1, card on slot 0). Puts the last known data on the screen. */
+static void card_start(void)
+{
+	static cJSON *saved[SRC_COUNT];
+	static time_t at[SRC_COUNT];
+	sdcard_start();
+	events_sd_ready();
+	crash_sd_ready();
+	offline_start(saved, at);
+	bsp_display_lock(0);
+	homepi_restore(&s_docs, saved, at);
+	ui_refresh();
+	bsp_display_unlock();
+}
+
 static void homepi_task(void *arg)
 {
-	bool server = false;
+	bool server = false, card = false;
 	while (true) {
 		if (tab5_wifi_state() != WIFI_STATE_CONNECTED) {
 			check_new_build(false);
 			tab5_wifi_watch();
+			if (!card && esp_timer_get_time() > OFFLINE_MOUNT_SECONDS * 1000000LL) {
+				card = true; /* no network, perhaps for long: the card has the last data */
+				card_start();
+			}
 			vTaskDelay(pdMS_TO_TICKS(1000));
 			continue;
 		}
 		if (!server) {
 			server = remote_start() == ESP_OK;
-			sdcard_start(); /* after Wi-Fi: both use the SD host (C6 on slot 1, card on slot 0) */
-			events_sd_ready();
-			crash_sd_ready();
+		}
+		if (!card) {
+			card = true;
+			card_start();
 		}
 		check_new_build(server);
 		/* The dashboard is covered during practice: leave memory and Wi-Fi to the piano */
-		if (practice_active() && s_docs.doc[SRC_SONGS]) {
+		if (practice_active() && s_docs.doc[SRC_SONGS] && !s_docs.saved[SRC_SONGS]) {
 			vTaskDelay(pdMS_TO_TICKS(1000));
 			continue;
 		}
@@ -107,6 +128,10 @@ static void homepi_task(void *arg)
 		         (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA),
 		         (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA),
 		         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
+		offline_save(&s_docs);
+		if (!s_docs.failed[SRC_SONGS] && !s_docs.saved[SRC_SONGS]) {
+			offline_sync_songs(s_docs.doc[SRC_SONGS]);
+		}
 		vTaskDelay(pdMS_TO_TICKS(REFRESH_SECONDS * 1000));
 	}
 }

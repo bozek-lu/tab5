@@ -41,6 +41,8 @@ CONFIG_LV_USE_CLIB_SPRINTF=y
 CONFIG_LV_USE_TINY_TTF=y
 CONFIG_LV_TINY_TTF_CACHE_GLYPH_CNT=256
 CONFIG_LV_USE_SNAPSHOT=y
+# Guest Wi-Fi code
+CONFIG_LV_USE_QRCODE=y
 
 # Keep internal RAM for Wi-Fi/SDIO: ordinary allocations (LVGL objects, JSON) go to PSRAM,
 # network buffers too when possible. Internal RAM ran out during a screenshot with the defaults.

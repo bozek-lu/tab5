@@ -27,6 +27,8 @@ void ui_scroll_to(int y);
 void ui_scroll_by(int dy);
 /* What the screen shows, for screenshots: the red camera warning while it covers the screen */
 lv_obj_t *ui_shown_object(void);
+/* A picture of it, with a guest Wi-Fi code covered up (hold the LVGL lock; free with lv_draw_buf_destroy()) */
+lv_draw_buf_t *ui_snapshot(void);
 void ui_force_rotation(int deg); /* -1: follow the motion sensor */
 /* Dashboard view by name: "bento", "board" or "words" (any case); false for an unknown name */
 bool ui_set_view(const char *name);
@@ -34,6 +36,8 @@ bool ui_set_view(const char *name);
 bool ui_set_size(const char *name);
 const char *ui_view_name(void);
 int ui_rotation_deg(void);
+/* "ok", "waiting" (nothing came in yet) or "offline"; any task */
+const char *ui_homepi_state(void);
 /* The backlight is off to save the battery (Settings: screen off on battery); any task */
 bool ui_screen_dark(void);
 bool ui_rotation_forced(void);

@@ -13,6 +13,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "homepi.h"
+#include "offline.h"
 #include "usb_midi_host.h"
 
 static const char *TAG = "tutor";
@@ -173,9 +174,15 @@ static void load(void)
 	set_state(TUTOR_LOADING);
 
 	size_t size = 0;
-	uint8_t *data = homepi_song(file, &size);
+	uint8_t *data = offline_song(file, &size); /* the SD card's copy: at once, and without homepi */
 	song_t song = {0};
-	bool ok = data && song_parse(data, size, &song);
+	bool ok = data && song_parse(data, size, &song), card = ok;
+	if (!ok) {
+		song_free(&song);
+		free(data);
+		data = homepi_song(file, &size);
+		ok = data && song_parse(data, size, &song);
+	}
 	free(data);
 	step_t *steps = ok ? heap_caps_malloc(song.n * sizeof *steps, MALLOC_CAP_SPIRAM) : NULL;
 	if (!steps) {
@@ -192,7 +199,8 @@ static void load(void)
 	s_steps = steps;
 	s_loaded = true;
 	prepare(true);
-	ESP_LOGI(TAG, "%s: %d notes, %d steps, %lu s", file, s_song.n, s_info.steps, (unsigned long)(s_song.duration / 1000));
+	ESP_LOGI(TAG, "%s (%s): %d notes, %d steps, %lu s", file, card ? "card" : "homepi", s_song.n, s_info.steps,
+	         (unsigned long)(s_song.duration / 1000));
 }
 
 static void key_down(int note, int64_t at)

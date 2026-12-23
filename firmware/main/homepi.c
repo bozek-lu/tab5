@@ -14,7 +14,7 @@ static const char *TAG = "homepi";
 
 const char *const HOMEPI_SRC_NAME[SRC_COUNT] = {
 	"status.json", "Glances quicklook", "Glances containers", "finance.json", "lotto.json",
-	"receipts.json", "devices.json", "songs.json", "diet.json", "Open-Meteo forecast", "notifications.json", "Glances network",
+	"receipts.json", "devices.json", "songs.json", "diet.json", "Open-Meteo forecast", "notifications.json", "year.json", "Glances network",
 };
 
 /* Paths on homepi (its address is private: creds_homepi()); the forecast is built in url_for() */
@@ -30,6 +30,7 @@ static const char *const PATHS[SRC_COUNT] = {
 	HOMEPI_STATUS_PATH "diet.json",
 	NULL,
 	HOMEPI_STATUS_PATH "notifications.json",
+	HOMEPI_STATUS_PATH "year.json",
 	HOMEPI_GLANCES "network",
 };
 
@@ -146,6 +147,7 @@ void homepi_fetch(cJSON *fresh[SRC_COUNT], bool tried[SRC_COUNT])
 {
 	static time_t forecast_at;
 	time_t now = time(NULL);
+	bool gone = false; /* neither of the first two servers on homepi answers: do not wait 6 s for each of the rest */
 
 	for (int i = 0; i < SRC_COUNT; i++) {
 		fresh[i] = NULL;
@@ -158,7 +160,15 @@ void homepi_fetch(cJSON *fresh[SRC_COUNT], bool tried[SRC_COUNT])
 			continue;
 		}
 		tried[i] = true;
+		if (gone && i != SRC_QUICK && i != SRC_FORECAST) {
+			continue;
+		}
 		char *body = http_get(url, NULL);
+		if (i == SRC_STATUS) {
+			gone = !body;
+		} else if (i == SRC_QUICK && body) {
+			gone = false;
+		}
 		if (!body) {
 			continue;
 		}
@@ -198,7 +208,25 @@ void homepi_merge(homepi_docs_t *docs, cJSON *fresh[SRC_COUNT], const bool tried
 			cJSON_Delete(docs->doc[i]);
 			docs->doc[i] = fresh[i];
 			docs->ok_at[i] = now;
+			docs->saved[i] = false;
 		}
+	}
+}
+
+void homepi_restore(homepi_docs_t *docs, cJSON *saved[SRC_COUNT], const time_t at[SRC_COUNT])
+{
+	for (int i = 0; i < SRC_COUNT; i++) {
+		if (!saved[i]) {
+			continue;
+		}
+		if (docs->doc[i]) {
+			cJSON_Delete(saved[i]);
+		} else {
+			docs->doc[i] = saved[i];
+			docs->ok_at[i] = at[i];
+			docs->saved[i] = true;
+		}
+		saved[i] = NULL;
 	}
 }
 
