@@ -225,9 +225,9 @@ static const cJSON *doc(homepi_src_t s)
 	return s_docs ? s_docs->doc[s] : NULL;
 }
 
-/* The Pi's LAN traffic (eth* / en* / wl* interfaces, both ways) in bytes per second, from the change in Glances'
- * byte counters between two refreshes (its own *_rate_per_sec depends on when other clients last asked);
- * < 0 until two readings arrived */
+/* The Pi's own LAN traffic (eth* / en* / wl* interfaces, both ways) in bytes per second, for its details panel, from
+ * the change in Glances' byte counters between two refreshes (its own *_rate_per_sec depends on when other clients
+ * last asked); < 0 until two readings arrived */
 static float s_pi_net = -1;
 
 static void pi_net_update(void)
@@ -257,10 +257,28 @@ static void pi_net_update(void)
 	int64_t now = esp_timer_get_time();
 	if (prev_us && total >= prev && now - prev_us > 1000000) { /* counters start again after the Pi restarts */
 		s_pi_net = (float)((total - prev) * 1e6 / (double)(now - prev_us));
-		stats_pi_net(s_pi_net);
 	}
 	prev = total;
 	prev_us = now;
+}
+
+/* The whole home's internet traffic, bytes per second over the last minute: homepi reads the router's UPnP counters
+ * each minute into status.json (internet_down / internet_up, -1 when the router did not answer) */
+static float s_inet_down = -1, s_inet_up = -1;
+
+static void internet_update(void)
+{
+	static char seen[8];
+	const cJSON *s = doc(SRC_STATUS);
+	if (!s || !strcmp(seen, jstr(s, "updated"))) {
+		return; /* the same minute as last time: status.json is written once a minute, fetched twice */
+	}
+	strlcpy(seen, jstr(s, "updated"), sizeof seen);
+	s_inet_down = (float)jnum(s, "internet_down", -1);
+	s_inet_up = (float)jnum(s, "internet_up", -1);
+	if (s_inet_down >= 0) {
+		stats_internet(s_inet_down);
+	}
 }
 
 /* "840 B/s", "12.4 KB/s", "3.1 MB/s" */
@@ -929,7 +947,14 @@ static void detail_pi(void)
 	if (s_pi_net >= 0) {
 		char r[16];
 		rate_text(s_pi_net, r, sizeof r);
-		d_kv("Network", r);
+		d_kv("Pi's own traffic", r);
+	}
+	if (s_inet_down >= 0) {
+		char dn[16], up[16];
+		rate_text(s_inet_down, dn, sizeof dn);
+		rate_text(s_inet_up, up, sizeof up);
+		snprintf(buf, sizeof buf, "down %s · up %s (whole home, from the router, last minute)", dn, up);
+		d_kv("Internet", buf);
 	}
 	int n = cJSON_GetArraySize(c);
 	if (n > 0) {
@@ -984,7 +1009,14 @@ static void detail_budget(void)
 		{"month_saved", "Saved this month"}, {"last_month_out", "Out last month"}, {"avg_out_3m", "Average out (3 months)"},
 		{"top_month", "Top categories"}, {"uncategorized", "Uncategorized"}, {"updated", "Updated"},
 	};
-	d_table(doc(SRC_FINANCE), t, sizeof t / sizeof t[0]);
+	const cJSON *f = doc(SRC_FINANCE);
+	if (f && *jstr(f, "last_tx_payee")) {
+		char buf[200];
+		snprintf(buf, sizeof buf, "%s %s · %s · %s", jstr(f, "last_tx_payee"), jstr(f, "last_tx_amount"),
+		         jstr(f, "last_tx_category"), jstr(f, "last_tx_date"));
+		d_kv("Last transaction", buf);
+	}
+	d_table(f, t, sizeof t / sizeof t[0]);
 	d_heading("Receipts");
 	d_table(doc(SRC_RECEIPTS), RECEIPTS_KV, sizeof RECEIPTS_KV / sizeof RECEIPTS_KV[0]);
 }
@@ -1076,6 +1108,8 @@ static void detail_lotto(void)
 	d_table(doc(SRC_LOTTO), t, sizeof t / sizeof t[0]);
 }
 
+static void when_text(time_t ts, char *out, size_t size);
+
 static void detail_devices(void)
 {
 	const cJSON *d = doc(SRC_DEVICES);
@@ -1091,7 +1125,21 @@ static void detail_devices(void)
 			continue;
 		}
 		snprintf(buf, sizeof buf, "%s  %s", jstr(it, "ip"), jstr(it, "mac"));
+		if (*jstr(it, "since")) {
+			snprintf(buf + strlen(buf), sizeof buf - strlen(buf), " · here since %s", jstr(it, "since"));
+		}
 		d_kv(jstr(it, "name"), buf);
+	}
+	const cJSON *events = cJSON_GetObjectItem(d, "events");
+	if (cJSON_GetArraySize(events) > 0) {
+		d_heading("Came and left");
+		cJSON_ArrayForEach(it, events)
+		{
+			char when[16];
+			when_text((time_t)jnum(it, "ts", 0), when, sizeof when);
+			snprintf(buf, sizeof buf, "%s %s", !strcmp(jstr(it, "event"), "left") ? "left" : "came", when);
+			d_kv(jstr(it, "name"), buf);
+		}
 	}
 }
 
@@ -2850,6 +2898,9 @@ static void term_fill_tab5(void)
 	s_term.t5_at = lv_tick_get();
 }
 
+static void term_fill_devices(void);
+static void term_fill_last_tx(void);
+
 static void term_fill(void)
 {
 	if (!s_term.clock) {
@@ -2903,12 +2954,17 @@ static void term_fill(void)
 		cat_meter(buf, sizeof buf, mem, cells, mem < 80 ? C_ACCENT : C_WARN);
 		set_if_changed(s_term.pi[2], buf);
 	}
-	/* the graph's caption: network traffic now, the bars its last 36 minutes */
-	graph_set_peak(s_term.pi_graph, HIST_PI_NET, 4000);
-	char now_r[16];
-	rate_text(s_pi_net, now_r, sizeof now_r);
-	snprintf(buf, sizeof buf, "%s #%s %s# #%s · %s#", s_term.pi_cols >= 30 ? "network" : "net ", hx(C_ACCENT), now_r,
-	         hx(C_MUTED), s_term.pi_cols >= 30 ? "last 36 min" : "36 min");
+	/* the graph's caption: the home's internet traffic now, the bars its download over the last 36 minutes */
+	graph_set_peak(s_term.pi_graph, HIST_INTERNET, 20000);
+	char dn[16], up_r[16];
+	rate_text(s_inet_down, dn, sizeof dn);
+	rate_text(s_inet_up, up_r, sizeof up_r);
+	int plain = 8 + 2 + (int)strlen(dn) + 2 + (int)strlen(up_r); /* "internet ↓x ↑y", without the colour codes */
+	snprintf(buf, sizeof buf, "%s #%s ↓%s# #%s ↑%s#", plain <= s_term.pi_cols ? "internet" : "net", hx(C_ACCENT), dn,
+	         hx(C_TEXT), up_r);
+	if (plain + 9 <= s_term.pi_cols) { /* room for the time span */
+		snprintf(buf + strlen(buf), sizeof buf - strlen(buf), " #%s · 36 min#", hx(C_MUTED));
+	}
 	set_if_changed(s_term.pi_cap, buf);
 	term_fill_tab5();
 
@@ -2970,13 +3026,98 @@ static void term_fill(void)
 		snprintf(buf, sizeof buf, "claude  %s / %s", jstr(s, "claude_5h_left"), jstr(s, "claude_week_left"));
 		set_if_changed(s_term.home[6], buf);
 	}
+	term_fill_devices();
+	term_fill_last_tx();
+}
+
+/* ---- home box lines that change during the day ---- */
+
+/* Append s cut to n characters (UTF-8 aware, "…" when cut), without padding */
+static void cat_cut(char *out, size_t size, const char *s, int n)
+{
+	size_t start = strlen(out);
+	cat_pad(out, size, s, n);
+	size_t len = strlen(out);
+	while (len > start && out[len - 1] == ' ') out[--len] = '\0';
+}
+
+static int u8_chars(const char *s)
+{
+	int n = 0;
+	for (; *s; s++) n += (*s & 0xC0) != 0x80;
+	return n;
+}
+
+/* "17:40" today, "Mon 17:40" within a week, else "21 Dec" */
+static void when_text(time_t ts, char *out, size_t size)
+{
+	struct tm at, now;
+	time_t t = time(NULL);
+	localtime_r(&ts, &at);
+	localtime_r(&t, &now);
+	if (at.tm_yday == now.tm_yday && at.tm_year == now.tm_year) snprintf(out, size, "%02d:%02d", at.tm_hour, at.tm_min);
+	else if (t - ts < 6 * 86400) snprintf(out, size, "%.3s %02d:%02d", DAYS[at.tm_wday], at.tm_hour, at.tm_min);
+	else snprintf(out, size, "%d %.3s", at.tm_mday, MONTHS[at.tm_mon]);
+}
+
+/* "lan 10 · Phone left 17:40": devices online and the latest arrival or departure */
+static void term_fill_devices(void)
+{
+	static char buf[160];
 	const cJSON *dv = doc(SRC_DEVICES);
-	snprintf(buf, sizeof buf, "devices %s", dv ? jstr(dv, "count") : "--");
+	snprintf(buf, sizeof buf, "lan  #%s %s#", hx(C_ACCENT), dv ? jstr(dv, "count") : "--");
+	const cJSON *e = dv ? cJSON_GetArrayItem(cJSON_GetObjectItem(dv, "events"), 0) : NULL;
+	if (e) {
+		bool left = !strcmp(jstr(e, "event"), "left");
+		char when[16], tail[32];
+		when_text((time_t)jnum(e, "ts", 0), when, sizeof when);
+		snprintf(tail, sizeof tail, " %s %s", left ? "left" : "came", when);
+		const char *name = jstr(e, "name");
+		while (*name == ' ') name++; /* the "new" emoji is stripped, its space stays */
+		int room = s_term.home_cols - (5 + u8_chars(jstr(dv, "count")) + 3) - u8_chars(tail);
+		if (room >= 4) {
+			snprintf(buf + strlen(buf), sizeof buf - strlen(buf), " · #%s ", hx(left ? C_MUTED : C_TEXT));
+			cat_cut(buf, sizeof buf, name, room);
+			snprintf(buf + strlen(buf), sizeof buf - strlen(buf), "%s#", tail);
+		}
+	}
 	set_if_changed(s_term.home[4], buf);
-	int songs;
-	cJSON **list = ui_songs(&songs);
-	free(list);
-	snprintf(buf, sizeof buf, "piano   %d song%s", songs, songs == 1 ? "" : "s");
+}
+
+/* "last Shop -45 zł · Mon": the newest bank transaction, after the morning bank sync */
+static void term_fill_last_tx(void)
+{
+	static char buf[200];
+	const cJSON *f = doc(SRC_FINANCE);
+	const char *payee = f ? jstr(f, "last_tx_payee") : "";
+	if (!*payee) {
+		snprintf(buf, sizeof buf, "last #%s --#", hx(C_MUTED));
+		set_if_changed(s_term.home[5], buf);
+		return;
+	}
+	const char *amount = jstr(f, "last_tx_amount"), *date = jstr(f, "last_tx_date");
+	char when[16] = "";
+	struct tm d = {0}, now;
+	time_t t = time(NULL);
+	localtime_r(&t, &now);
+	if (sscanf(date, "%d-%d-%d", &d.tm_year, &d.tm_mon, &d.tm_mday) == 3) {
+		d.tm_year -= 1900;
+		d.tm_mon -= 1;
+		d.tm_hour = 12;
+		int days = (int)((mktime(&now) - mktime(&d) + 12 * 3600) / 86400);
+		if (days <= 0) strlcpy(when, "today", sizeof when);
+		else if (days < 7) snprintf(when, sizeof when, "%.3s", DAYS[(now.tm_wday - days % 7 + 7) % 7]);
+		else snprintf(when, sizeof when, "%d %.3s", d.tm_mday, MONTHS[d.tm_mon]);
+	}
+	bool in = amount[0] != '-' && strncmp(amount, "−", strlen("−")) != 0;
+	/* the payee gets what is left; the day only while the payee keeps 8 characters */
+	int room = s_term.home_cols - 5 - 1 - u8_chars(amount);
+	bool show_when = *when && room - 3 - u8_chars(when) >= 8;
+	if (show_when) room -= 3 + u8_chars(when);
+	snprintf(buf, sizeof buf, "last ");
+	cat_cut(buf, sizeof buf, payee, room > 4 ? room : 4);
+	snprintf(buf + strlen(buf), sizeof buf - strlen(buf), " #%s %s#", hx(in ? C_OK : C_ACCENT), amount);
+	if (show_when) snprintf(buf + strlen(buf), sizeof buf - strlen(buf), " #%s · %s#", hx(C_MUTED), when);
 	set_if_changed(s_term.home[5], buf);
 }
 
@@ -3127,7 +3268,7 @@ static void build_term(lv_obj_t *c, int cw, int ch)
 
 	b = term_box(c, hx0, hy, hw, hh, "home", DET_BUDGET);
 	s_term.home_cols = term_cols(hw);
-	static const detail_t HOME_DET[7] = {DET_BUDGET, DET_BUDGET, DET_BUDGET, DET_PANDORA, DET_DEVICES, DET_PIANO, DET_CLAUDE};
+	static const detail_t HOME_DET[7] = {DET_BUDGET, DET_BUDGET, DET_BUDGET, DET_PANDORA, DET_DEVICES, DET_BUDGET, DET_CLAUDE};
 	for (int i = 0; i < 7; i++) {
 		s_term.home[i] = term_line(b, font_mono_20, HOME_DET[i]);
 	}
@@ -3940,5 +4081,6 @@ void ui_refresh(void)
 		stats_pi(jnum(q, "cpu", 0)); /* the Pi's history for the graphs */
 	}
 	pi_net_update();
+	internet_update();
 	refresh_tiles();
 }

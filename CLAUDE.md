@@ -44,9 +44,11 @@ since a broken push reaches the device (a build that cannot get online rolls bac
   off, Talk. Also rotation, camera lock panel and red warning. `build()` and `ui_init()` run on the main task's
   3.5 KB stack: keep big buffers static and fill heavy views with `lv_async_call()`
 - `stats.c`: the Tab5's own numbers (processor load from FreeRTOS run-time counters, chip temperature, RAM, Wi-Fi)
-  and history for the bar graphs: 36 one-minute slots for the Term graphs (Pi network traffic, from Glances byte
-  counters in ui.c `pi_net_update()`, and Tab5 processor, both scaled to their peak), 36 ten-minute slots (6 hours) for
-  the details graphs (Pi processor, Tab5 battery). Asks the C6 for the
+  and history for the bar graphs: 36 one-minute slots for the Term graphs (the home's internet download, which homepi
+  reads from the router's UPnP counters into status.json `internet_down`/`internet_up`, ui.c `internet_update()`; and
+  Tab5 processor; both scaled to their peak), 36 ten-minute slots (6 hours) for the details graphs (Pi processor, Tab5
+  battery). The Term home box also shows the latest device that came or left (devices.json `events`) and the newest
+  bank transaction (finance.json `last_tx_*`). Asks the C6 for the
   signal only while connected: asking earlier made esp_hosted free a buffer twice
 - `remote.c`: web server (info, log, screenshot, camera, scroll, rotate, OTA); `orient.c`: BMI270 orientation
 - `sdcard.c`: microSD mount after Wi-Fi (shares the SD host with the C6: card slot 0, C6 slot 1)

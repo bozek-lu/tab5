@@ -28,7 +28,7 @@ static int64_t s_slot[HIST_COUNT] = {[0 ... HIST_COUNT - 1] = -1};
 
 int hist_slot_seconds(hist_t h)
 {
-	return h == HIST_PI_NET || h == HIST_TAB5_CPU ? 60 : 600;
+	return h == HIST_INTERNET || h == HIST_TAB5_CPU ? 60 : 600;
 }
 
 static int64_t slot_now(hist_t h)
@@ -82,10 +82,10 @@ void stats_pi(float cpu)
 	portEXIT_CRITICAL(&s_lock);
 }
 
-void stats_pi_net(float bytes_per_s)
+void stats_internet(float down_bytes_per_s)
 {
 	portENTER_CRITICAL(&s_lock);
-	hist_add(HIST_PI_NET, bytes_per_s);
+	hist_add(HIST_INTERNET, down_bytes_per_s);
 	portEXIT_CRITICAL(&s_lock);
 }
 
