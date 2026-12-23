@@ -14,7 +14,7 @@ static const char *TAG = "homepi";
 
 const char *const HOMEPI_SRC_NAME[SRC_COUNT] = {
 	"status.json", "Glances quicklook", "Glances containers", "finance.json", "lotto.json",
-	"receipts.json", "devices.json", "songs.json", "diet.json", "Open-Meteo forecast", "notifications.json", "year.json", "Glances network",
+	"receipts.json", "devices.json", "songs.json", "diet.json", "Open-Meteo forecast", "notifications.json", "year.json", "reminders.json", "Glances network",
 };
 
 /* Paths on homepi (its address is private: creds_homepi()); the forecast is built in url_for() */
@@ -31,6 +31,7 @@ static const char *const PATHS[SRC_COUNT] = {
 	NULL,
 	HOMEPI_STATUS_PATH "notifications.json",
 	HOMEPI_STATUS_PATH "year.json",
+	HOMEPI_STATUS_PATH "reminders.json",
 	HOMEPI_GLANCES "network",
 };
 
@@ -182,6 +183,23 @@ void homepi_fetch(cJSON *fresh[SRC_COUNT], bool tried[SRC_COUNT])
 		if (i == SRC_FORECAST) {
 			forecast_at = now;
 		}
+	}
+}
+
+void homepi_fetch_one(homepi_src_t src, cJSON *fresh[SRC_COUNT], bool tried[SRC_COUNT])
+{
+	char url[512];
+	memset(fresh, 0, SRC_COUNT * sizeof *fresh);
+	memset(tried, 0, SRC_COUNT * sizeof *tried);
+	char *body = url_for(src, url, sizeof url) ? http_get(url, NULL) : NULL;
+	if (!body) {
+		return; /* not a failure worth showing: the next full round tries again */
+	}
+	fresh[src] = cJSON_Parse(body);
+	free(body);
+	if (fresh[src]) {
+		tried[src] = true;
+		clean_tree(fresh[src]);
 	}
 }
 

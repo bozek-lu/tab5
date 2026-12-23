@@ -88,6 +88,32 @@ static void card_start(void)
 	bsp_display_unlock();
 }
 
+static TaskHandle_t s_homepi_task;
+
+/* POST /refresh: homepi has a new list of reminders */
+void homepi_poke(void)
+{
+	if (s_homepi_task) {
+		xTaskNotifyGive(s_homepi_task);
+	}
+}
+
+/* Wait, but read the reminders at once when homepi says they changed (also during practice) */
+static void wait_or_poke(uint32_t ms)
+{
+	TickType_t start = xTaskGetTickCount(), all = pdMS_TO_TICKS(ms), gone;
+	while ((gone = xTaskGetTickCount() - start) < all) {
+		if (ulTaskNotifyTake(pdTRUE, all - gone)) {
+			cJSON *fresh[SRC_COUNT];
+			bool tried[SRC_COUNT];
+			homepi_fetch_one(SRC_REMINDERS, fresh, tried);
+			bsp_display_lock(0);
+			homepi_merge(&s_docs, fresh, tried); /* ui.c looks at them twice a second */
+			bsp_display_unlock();
+		}
+	}
+}
+
 static void homepi_task(void *arg)
 {
 	bool server = false, card = false;
@@ -112,7 +138,7 @@ static void homepi_task(void *arg)
 		check_new_build(server);
 		/* The dashboard is covered during practice: leave memory and Wi-Fi to the piano */
 		if (practice_active() && s_docs.doc[SRC_SONGS] && !s_docs.saved[SRC_SONGS]) {
-			vTaskDelay(pdMS_TO_TICKS(1000));
+			wait_or_poke(1000);
 			continue;
 		}
 
@@ -132,7 +158,7 @@ static void homepi_task(void *arg)
 		if (!s_docs.failed[SRC_SONGS] && !s_docs.saved[SRC_SONGS]) {
 			offline_sync_songs(s_docs.doc[SRC_SONGS]);
 		}
-		vTaskDelay(pdMS_TO_TICKS(REFRESH_SECONDS * 1000));
+		wait_or_poke(REFRESH_SECONDS * 1000);
 	}
 }
 
@@ -233,6 +259,6 @@ void app_main(void)
 
 	tab5_wifi_start();
 	talk_start();
-	xTaskCreate(homepi_task, "homepi", 8192, NULL, 4, NULL);
+	xTaskCreate(homepi_task, "homepi", 8192, NULL, 4, &s_homepi_task);
 	xTaskCreate(screen_watch_task, "screen_watch", 5120, NULL, 3, NULL);
 }

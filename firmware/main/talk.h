@@ -35,5 +35,7 @@ void talk_wake(void);
 bool talk_press(bool down);
 talk_info_t talk_info(void);
 void talk_set_volume(int volume); /* also plays a short sound at the new volume */
+/* Three rising notes for a reminder; nothing while Do not disturb is on or the Tab5 lies face down */
+void talk_chime(void);
 void talk_set_off(bool off);
 void talk_set_quiet(bool quiet); /* lying face down: also cuts off whoever is talking */

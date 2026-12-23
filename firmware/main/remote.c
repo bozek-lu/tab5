@@ -397,6 +397,7 @@ static esp_err_t status_json_get(httpd_req_t *req)
 	orient_accel(&ax, &ay, &az);
 	cJSON_AddBoolToObject(j, "face_down", orient_face_down());
 	cJSON_AddStringToObject(j, "homepi", ui_homepi_state());
+	cJSON_AddBoolToObject(j, "reminder", ui_reminder_shown());
 	cJSON_AddNumberToObject(j, "songs_on_card", offline_song_count());
 	cJSON_AddNumberToObject(j, "accel_z", roundf(az * 100) / 100);
 	cJSON_AddNumberToObject(j, "cpu_mhz", power_cpu_mhz());
@@ -831,6 +832,13 @@ static esp_err_t talk_post(httpd_req_t *req)
 	return send_text(req, "ok\n");
 }
 
+/* POST /refresh: homepi changed its reminders. No key and no content: all it does is read homepi's file. */
+static esp_err_t refresh_post(httpd_req_t *req)
+{
+	homepi_poke();
+	return send_text(req, "ok\n");
+}
+
 esp_err_t remote_start(void)
 {
 	httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
@@ -863,6 +871,7 @@ esp_err_t remote_start(void)
 		{.uri = "/rotate", .method = HTTP_POST, .handler = rotate_post},
 		{.uri = "/view", .method = HTTP_POST, .handler = view_post},
 		{.uri = "/talk/connect", .method = HTTP_POST, .handler = talk_post},
+		{.uri = "/refresh", .method = HTTP_POST, .handler = refresh_post},
 		{.uri = "/ota", .method = HTTP_POST, .handler = ota_post},
 		{.uri = "/sd/format", .method = HTTP_POST, .handler = sd_format_post},
 		{.uri = "/sd*", .method = HTTP_GET, .handler = sd_get},

@@ -25,6 +25,7 @@ typedef enum {
 	SRC_FORECAST,   /* Open-Meteo hourly + daily forecast (every 30 min) */
 	SRC_ALERTS,     /* notifications.json: what Pandora flagged (Tab5 camera, battery, updates, Pi trouble) */
 	SRC_YEAR,       /* year.json: the year in review, open in December and January */
+	SRC_REMINDERS,  /* reminders.json: Pandora's reminders with a time (reminder.c) */
 	SRC_NET,        /* Glances network: byte counters per interface, for the Pi's traffic graph */
 	SRC_COUNT
 } homepi_src_t;
@@ -40,6 +41,12 @@ extern const char *const HOMEPI_SRC_NAME[SRC_COUNT];
 
 /** Fetch every source that is due. fresh[i] is a new document, NULL if not fetched; tried[i] says it was attempted. */
 void homepi_fetch(cJSON *fresh[SRC_COUNT], bool tried[SRC_COUNT]);
+
+/** Only one source, now; the same two arrays, the rest of them left empty. */
+void homepi_fetch_one(homepi_src_t src, cJSON *fresh[SRC_COUNT], bool tried[SRC_COUNT]);
+
+/** Read the reminders again now (main.c); any task. */
+void homepi_poke(void);
 
 /** Move fetched documents into docs (hold the LVGL lock: the UI reads docs). */
 void homepi_merge(homepi_docs_t *docs, cJSON *fresh[SRC_COUNT], const bool tried[SRC_COUNT]);

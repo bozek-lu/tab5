@@ -38,6 +38,8 @@ const char *ui_view_name(void);
 int ui_rotation_deg(void);
 /* "ok", "waiting" (nothing came in yet) or "offline"; any task */
 const char *ui_homepi_state(void);
+/* A reminder covers the screen; any task */
+bool ui_reminder_shown(void);
 /* The backlight is off to save the battery (Settings: screen off on battery); any task */
 bool ui_screen_dark(void);
 bool ui_rotation_forced(void);

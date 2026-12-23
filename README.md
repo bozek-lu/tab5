@@ -9,6 +9,8 @@ ESP32-C6 for Wi-Fi) that turns it into the always-on screen of **homepi**, the R
   opens a details panel; the page scrolls to the full diet menu for today and the next day.
 - **Turns with the device**: landscape or portrait, from the BMI270 motion sensor.
 - **Flip to silence**: put it face down and the screen goes off and nobody can talk to it; pick it up to undo both.
+- **Reminders**: what you tell Pandora to remind you of covers the screen at its time and chimes, with Done, 10 min and
+  1 hour. It can show in Telegram too, or only here.
 - **Guest Wi-Fi**: a code on the screen that a phone's camera joins with. It is covered in screenshots and on the web
   page, and closes after 2 minutes. Set `GUEST_SSID` / `GUEST_PASSWORD` in `secrets.h` to share a separate guest network:
   people on the home one can also open homepi's dashboard, budget included.
@@ -83,6 +85,11 @@ flowchart LR
   the important ones to Telegram and lists the last 24 hours in `notifications.json` (with ongoing Pi
   trouble such as stopped containers), which the Tab5 shows as an **Alerts** pill (only when there is
   something) and panel. Pandora also says when the Tab5 has been offline for 10 minutes.
+- **Reminders.** homepi lists the reminders that have a time in `reminders.json` ahead of time, and the Tab5 rings by its own
+  clock, so they come on time also while the Pi is down. The chime repeats every minute for five minutes (silent with
+  Do not disturb or face down); the card stays until someone answers here or in Telegram. Done and Snooze go back as events,
+  which homepi reads within 5 seconds while something rings. When the list changes homepi calls `POST /refresh`, which only
+  makes the Tab5 read that file again. Anyone on the LAN can read the file, like the rest of `/status/`.
 - **Photos.** Pandora's `/foto` takes a photo with the Tab5's camera (refused while it is locked on the
   device), with a button to keep it in the cat album. Its own photos do not raise an alert; the Tab5
   believes the name "Pandora" only from homepi's address, so nobody else can borrow it.
@@ -106,6 +113,7 @@ flowchart LR
 | containers | Glances `http://<homepi>:61208/api/4/containers` |
 | piano songs | `http://<homepi>:8095/songs.json` |
 | year in review | `/status/year.json` (written by `year_review.py` in raspberry-projects) |
+| reminders with a time | `/status/reminders.json` (written by `reminders.py` in raspberry-projects) |
 | diet | `/status/diet.json` (written by `pi_status.py` in raspberry-projects) |
 | forecast | `https://api.open-meteo.com` (city-level coordinates), every 30 min |
 

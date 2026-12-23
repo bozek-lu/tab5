@@ -76,6 +76,10 @@ since a broken push reaches the device (a build that cannot get online rolls bac
   warning and practice keep the screen on. `status.json` has `face_down` and `accel_z`
 - Guest Wi-Fi code (ui.c `detail_guest()`, `creds_guest_*`): every screenshot goes through `ui_snapshot()`, which covers the code
   so the password never leaves over the network. Opened by a pill, in Term from the Wi-Fi pill's panel. Do not call `lv_snapshot_take()` elsewhere, and never log the code
+- Reminders (`reminder.c`, `SRC_REMINDERS`): a card on the top layer under the camera warning, looked at twice a second by `reminders_tick()`.
+  A reminder is known by id and time: answers stay in NVS (`remind/answers`) because homepi's file lists it until homepi has read the event
+  (`reminder_done "<id>"`, `reminder_snooze "<id> <minutes>"`). The list from the SD card counts only while homepi is offline. `POST /refresh`
+  wakes the homepi task (`wait_or_poke()`), also during practice. Never log the words of a reminder: `/log` is open to the LAN
 - Year in review (`detail_year()`, `SRC_YEAR`): homepi sends the sections and rows; the pill shows while `available` is true
 - Screen off (ui.c `screen_off_update()`): on battery the backlight goes off after the time in Settings (default `SCREEN_OFF_SECONDS`) without a touch, never
   while the camera is watched (the red warning must be seen), during talk or practice. The tap that wakes it presses nothing

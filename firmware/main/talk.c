@@ -43,7 +43,7 @@ static const char *TAG = "talk";
 
 static TaskHandle_t s_net, s_audio;
 static StreamBufferHandle_t s_rx, s_tx; /* to the speaker, from the microphones */
-static volatile bool s_wake, s_pressed, s_recording, s_incoming, s_beep, s_settings_changed;
+static volatile bool s_wake, s_pressed, s_recording, s_incoming, s_beep, s_chime, s_settings_changed;
 static volatile int64_t s_active_at, s_note_at;
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static talk_info_t s_info = {.volume = 70};
@@ -128,6 +128,14 @@ static bool silent(void)
 	return s_info.off || s_info.quiet;
 }
 
+void talk_chime(void)
+{
+	if (!silent()) {
+		s_chime = true;
+		poke();
+	}
+}
+
 void talk_wake(void)
 {
 	s_wake = true;
@@ -186,6 +194,29 @@ static void chirp(void)
 	}
 }
 
+/* Three rising notes, twice, each fading like a bell (2 s) */
+static void chime(void)
+{
+	static const float NOTE[] = {659.3f, 784.0f, 1046.5f};
+	int16_t pcm[FRAME];
+	const int note = RATE / 4;
+	float phase = 0;
+	for (int at = 0; at < 8 * note && !s_info.quiet;) {
+		for (int i = 0; i < FRAME; i++, at++) {
+			int k = at / note % 4, in = at % note;
+			if (k == 3) { /* a rest, in which the last note dies away */
+				k = 2;
+				in += note;
+			}
+			float env = fminf(1, in / 80.0f) * expf(-in / (0.12f * RATE));
+			phase += 2 * (float)M_PI * NOTE[k] / RATE;
+			pcm[i] = (int16_t)(11000 * env * sinf(phase));
+		}
+		phase = fmodf(phase, 2 * (float)M_PI);
+		write_mono(pcm, FRAME);
+	}
+}
+
 static void silence(int frames)
 {
 	static const int16_t zero[FRAME];
@@ -200,7 +231,7 @@ static void play(void)
 	bsp_feature_enable(BSP_FEATURE_SPEAKER, true);
 	if (!open_codec(s_spk)) {
 		ESP_LOGE(TAG, "speaker did not open");
-		s_beep = false;
+		s_beep = s_chime = false;
 		while (s_incoming) { /* throw it away rather than play it late */
 			int16_t drop[64];
 			xStreamBufferReceive(s_rx, drop, sizeof drop, pdMS_TO_TICKS(50));
@@ -208,7 +239,12 @@ static void play(void)
 		return;
 	}
 	esp_codec_dev_set_out_vol(s_spk, s_info.volume);
-	if (s_beep || esp_timer_get_time() - last_end > 10 * 1000000) {
+	bool rang = s_chime;
+	if (s_chime) {
+		s_chime = false;
+		chime();
+	}
+	if (s_beep || (s_incoming && !rang && esp_timer_get_time() - last_end > 10 * 1000000)) {
 		s_beep = false;
 		chirp();
 	}
@@ -295,7 +331,7 @@ static void record(void)
 static void audio_task(void *arg)
 {
 	while (true) {
-		if (s_pressed || s_incoming || s_beep || xStreamBufferBytesAvailable(s_rx)) {
+		if (s_pressed || s_incoming || s_beep || s_chime || xStreamBufferBytesAvailable(s_rx)) {
 			if (!s_spk) { /* first use; both codecs share one I2S port */
 				s_spk = bsp_audio_codec_speaker_init();
 				s_mic = bsp_audio_codec_microphone_init();

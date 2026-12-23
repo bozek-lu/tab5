@@ -28,6 +28,7 @@
 #include "offline.h"
 #include "orient.h"
 #include "practice.h"
+#include "reminder.h"
 #include "ui_kit.h"
 #include "wifi.h"
 
@@ -1169,6 +1170,19 @@ static void detail_pandora(void)
 		{"last_morning", "Last morning message"},
 	};
 	d_table(doc(SRC_STATUS), t, sizeof t / sizeof t[0]);
+	const cJSON *items = cJSON_GetObjectItem(doc(SRC_REMINDERS), "items"), *it;
+	if (cJSON_GetArraySize(items) > 0) {
+		d_heading("Reminders with a time");
+		cJSON_ArrayForEach(it, items)
+		{
+			char when[40];
+			time_t at = (time_t)jnum(it, "at", 0);
+			struct tm tm;
+			localtime_r(&at, &tm);
+			snprintf(when, sizeof when, "%d %.3s %02d:%02d", tm.tm_mday, MONTHS[tm.tm_mon], tm.tm_hour, tm.tm_min);
+			d_kv(when, jstr(it, "text"));
+		}
+	}
 }
 
 static void detail_lotto(void)
@@ -4066,6 +4080,7 @@ static void screen_off_update(void)
 	                  : camera_live() && !camera_blocked()      ? "camera"
 	                  : tk.mic || tk.incoming                   ? "talk"
 	                  : practice_active()                       ? "practice"
+	                  : reminder_ringing()                      ? "reminder"
 	                                                            : NULL;
 	if (why) {
 		s_needed_at = lv_tick_get();
@@ -4081,8 +4096,24 @@ bool ui_screen_dark(void)
 	return s_dark;
 }
 
+static bool s_reminder_shown;
+
+/* The list from the SD card may be older than an answer in Telegram: only when homepi stays away */
+static void reminders_tick(void)
+{
+	bool usable = !s_docs->saved[SRC_REMINDERS] || pi_state() == PI_OFFLINE;
+	reminder_update(usable ? doc(SRC_REMINDERS) : NULL);
+	s_reminder_shown = reminder_card() != NULL;
+}
+
+bool ui_reminder_shown(void)
+{
+	return s_reminder_shown;
+}
+
 static void tick(lv_timer_t *t)
 {
+	reminders_tick(); /* before the light: a new one switches it on */
 	screen_off_update();
 	if (s_detail == DET_GUEST && lv_display_get_inactive_time(s_disp) > GUEST_CLOSE_MS) {
 		close_detail(NULL);
@@ -4221,6 +4252,9 @@ lv_obj_t *ui_shown_object(void)
 {
 	if (s_cam_warn && !lv_obj_has_flag(s_cam_warn, LV_OBJ_FLAG_HIDDEN)) {
 		return s_cam_warn;
+	}
+	if (reminder_card()) {
+		return reminder_card();
 	}
 	return lv_screen_active();
 }
