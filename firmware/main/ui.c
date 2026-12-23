@@ -262,9 +262,15 @@ static void pi_net_update(void)
 	prev_us = now;
 }
 
-/* The whole home's internet traffic, bytes per second over the last minute: homepi reads the router's UPnP counters
- * each minute into status.json (internet_down / internet_up, -1 when the router did not answer) */
-static float s_inet_down = -1, s_inet_up = -1;
+/* Internet latency: homepi pings a public resolver 10 times each minute into status.json (internet_ms average,
+ * internet_ms_max worst, internet_loss percent; -1 when unknown). The router's traffic counters were tried first: its
+ * hardware acceleration skips them, so they missed most traffic. */
+static float s_inet_ms = -1, s_inet_max = -1, s_inet_loss = -1;
+
+static lv_color_t ms_color(float ms)
+{
+	return ms < 40 ? C_ACCENT : ms < 100 ? C_WARN : C_BAD;
+}
 
 static void internet_update(void)
 {
@@ -274,10 +280,11 @@ static void internet_update(void)
 		return; /* the same minute as last time: status.json is written once a minute, fetched twice */
 	}
 	strlcpy(seen, jstr(s, "updated"), sizeof seen);
-	s_inet_down = (float)jnum(s, "internet_down", -1);
-	s_inet_up = (float)jnum(s, "internet_up", -1);
-	if (s_inet_down >= 0) {
-		stats_internet(s_inet_down);
+	s_inet_ms = (float)jnum(s, "internet_ms", -1);
+	s_inet_max = (float)jnum(s, "internet_ms_max", -1);
+	s_inet_loss = (float)jnum(s, "internet_loss", -1);
+	if (s_inet_ms >= 0) {
+		stats_internet(s_inet_ms);
 	}
 }
 
@@ -949,11 +956,13 @@ static void detail_pi(void)
 		rate_text(s_pi_net, r, sizeof r);
 		d_kv("Pi's own traffic", r);
 	}
-	if (s_inet_down >= 0) {
-		char dn[16], up[16];
-		rate_text(s_inet_down, dn, sizeof dn);
-		rate_text(s_inet_up, up, sizeof up);
-		snprintf(buf, sizeof buf, "down %s · up %s (whole home, from the router, last minute)", dn, up);
+	if (s_inet_loss >= 0) {
+		if (s_inet_ms >= 0) {
+			snprintf(buf, sizeof buf, "%.1f ms average, %.1f ms worst, %.0f%% lost (10 pings, last minute)", s_inet_ms,
+			         s_inet_max, s_inet_loss);
+		} else {
+			snprintf(buf, sizeof buf, "no answer (10 pings, last minute)");
+		}
 		d_kv("Internet", buf);
 	}
 	int n = cJSON_GetArraySize(c);
@@ -2954,14 +2963,16 @@ static void term_fill(void)
 		cat_meter(buf, sizeof buf, mem, cells, mem < 80 ? C_ACCENT : C_WARN);
 		set_if_changed(s_term.pi[2], buf);
 	}
-	/* the graph's caption: the home's internet traffic now, the bars its download over the last 36 minutes */
-	graph_set_peak(s_term.pi_graph, HIST_INTERNET, 20000);
-	char dn[16], up_r[16];
-	rate_text(s_inet_down, dn, sizeof dn);
-	rate_text(s_inet_up, up_r, sizeof up_r);
-	int plain = 8 + 2 + (int)strlen(dn) + 2 + (int)strlen(up_r); /* "internet ↓x ↑y", without the colour codes */
-	snprintf(buf, sizeof buf, "%s #%s ↓%s# #%s ↑%s#", plain <= s_term.pi_cols ? "internet" : "net", hx(C_ACCENT), dn,
-	         hx(C_TEXT), up_r);
+	/* the graph's caption: internet latency now, the bars its minutes over the last 36 minutes (empty = no answer) */
+	graph_set_peak(s_term.pi_graph, HIST_INTERNET, 10);
+	char ms[16], extra[24];
+	if (s_inet_ms >= 0) snprintf(ms, sizeof ms, "%.*f ms", s_inet_ms < 10 ? 1 : 0, s_inet_ms);
+	else strlcpy(ms, s_inet_loss >= 100 ? "offline" : "--", sizeof ms);
+	if (s_inet_loss > 0 && s_inet_loss < 100) snprintf(extra, sizeof extra, "%.0f%% lost", s_inet_loss);
+	else strlcpy(extra, "ping", sizeof extra);
+	int plain = 9 + (int)strlen(ms) + 1 + (int)strlen(extra); /* "internet 6.2 ms ping", without colour codes */
+	snprintf(buf, sizeof buf, "internet #%s %s# #%s %s#", hx(s_inet_ms >= 0 ? ms_color(s_inet_ms) : C_BAD), ms,
+	         hx(s_inet_loss > 0 ? C_WARN : C_MUTED), extra);
 	if (plain + 9 <= s_term.pi_cols) { /* room for the time span */
 		snprintf(buf + strlen(buf), sizeof buf - strlen(buf), " #%s · 36 min#", hx(C_MUTED));
 	}

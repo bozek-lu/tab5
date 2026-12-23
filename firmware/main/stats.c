@@ -82,10 +82,10 @@ void stats_pi(float cpu)
 	portEXIT_CRITICAL(&s_lock);
 }
 
-void stats_internet(float down_bytes_per_s)
+void stats_internet(float ms)
 {
 	portENTER_CRITICAL(&s_lock);
-	hist_add(HIST_INTERNET, down_bytes_per_s);
+	hist_add(HIST_INTERNET, ms);
 	portEXIT_CRITICAL(&s_lock);
 }
 
