@@ -225,6 +225,54 @@ static const cJSON *doc(homepi_src_t s)
 	return s_docs ? s_docs->doc[s] : NULL;
 }
 
+/* The Pi's LAN traffic (eth* / en* / wl* interfaces, both ways) in bytes per second, from the change in Glances'
+ * byte counters between two refreshes (its own *_rate_per_sec depends on when other clients last asked);
+ * < 0 until two readings arrived */
+static float s_pi_net = -1;
+
+static void pi_net_update(void)
+{
+	static double prev;
+	static int64_t prev_us;
+	static time_t seen;
+	const cJSON *n = doc(SRC_NET);
+	if (!n || s_docs->ok_at[SRC_NET] == seen) {
+		return; /* nothing new: the last fetch failed */
+	}
+	seen = s_docs->ok_at[SRC_NET];
+	double total = 0;
+	bool found = false;
+	const cJSON *it;
+	cJSON_ArrayForEach(it, n)
+	{
+		const char *name = jstr(it, "interface_name");
+		if (!strncmp(name, "eth", 3) || !strncmp(name, "en", 2) || !strncmp(name, "wl", 2)) {
+			total += jnum(it, "bytes_all_gauge", 0);
+			found = true;
+		}
+	}
+	if (!found) {
+		return;
+	}
+	int64_t now = esp_timer_get_time();
+	if (prev_us && total >= prev && now - prev_us > 1000000) { /* counters start again after the Pi restarts */
+		s_pi_net = (float)((total - prev) * 1e6 / (double)(now - prev_us));
+		stats_pi_net(s_pi_net);
+	}
+	prev = total;
+	prev_us = now;
+}
+
+/* "840 B/s", "12.4 KB/s", "3.1 MB/s" */
+static void rate_text(float bps, char *out, size_t size)
+{
+	if (bps < 0) snprintf(out, size, "--");
+	else if (bps < 1000) snprintf(out, size, "%.0f B/s", bps);
+	else if (bps < 100e3) snprintf(out, size, "%.1f KB/s", bps / 1e3);
+	else if (bps < 1e6) snprintf(out, size, "%.0f KB/s", bps / 1e3);
+	else snprintf(out, size, "%.1f MB/s", bps / 1e6);
+}
+
 static bool time_ok(struct tm *tm)
 {
 	time_t now = time(NULL);
@@ -877,6 +925,11 @@ static void detail_pi(void)
 		d_kv("Load", buf);
 		snprintf(buf, sizeof buf, "%.0f %% · swap %.0f %%", jnum(q, "mem", 0), jnum(q, "swap", 0));
 		d_kv("Memory", buf);
+	}
+	if (s_pi_net >= 0) {
+		char r[16];
+		rate_text(s_pi_net, r, sizeof r);
+		d_kv("Network", r);
 	}
 	int n = cJSON_GetArraySize(c);
 	if (n > 0) {
@@ -1717,13 +1770,21 @@ static void graph_values(lv_obj_t *o, const float *v, int n)
 	lv_obj_invalidate(o);
 }
 
-static void graph_set(lv_obj_t *o, hist_t h)
+/* A history series in graph o, the top of the scale at the highest value shown (at least `floor`) so small changes
+ * are visible. Returns that highest value. */
+static float graph_set_peak(lv_obj_t *o, hist_t h, float floor)
 {
+	float v[HIST_SLOTS], peak = 0;
+	stats_history(h, v);
+	for (int i = 0; i < HIST_SLOTS; i++) {
+		if (v[i] > peak) peak = v[i];
+	}
 	if (o) {
-		float v[HIST_SLOTS];
-		stats_history(h, v);
+		graph_t *g = lv_obj_get_user_data(o);
+		g->max = peak > floor ? peak : floor;
 		graph_values(o, v, HIST_SLOTS);
 	}
+	return peak;
 }
 
 /* Hero: a card at the top of a details panel with its main figure large, a line under it, and room for
@@ -2604,7 +2665,8 @@ static void refresh_bento_big(void)
 }
 
 static struct {
-	lv_obj_t *pi[4], *pi_graph, *t5[4], *t5_graph, *clock, *date, *sky, *rain;
+	lv_obj_t *pi[4], *pi_cap, *pi_graph, *t5[4], *t5_cap, *t5_graph, /* cap: the line above a graph saying what it shows */
+	     *clock, *date, *sky, *rain;
 	lv_obj_t *next_head, *next[TERM_ROWS], *home[7];
 	detail_t next_det[TERM_ROWS];
 	int rows, cols, home_cols, pi_cols, t5_cols, minute;
@@ -2774,20 +2836,17 @@ static void term_fill_tab5(void)
 	         b.percent < 0 ? 0 : b.percent, *how ? how : left);
 	set_if_changed(s_term.t5[1], buf);
 
-	strlcpy(buf, "cpu  ", sizeof buf);
-	if (t.cpu >= 0) {
-		snprintf(buf + strlen(buf), sizeof buf - strlen(buf), "%3d%%", t.cpu);
-		cat_meter(buf, sizeof buf, t.cpu, s_term.t5_cols - 9 > 4 ? s_term.t5_cols - 9 : 4,
-		          t.cpu < 70 ? C_OK : t.cpu < 90 ? C_WARN : C_BAD);
-	} else {
-		strlcat(buf, " --", sizeof buf);
-	}
-	set_if_changed(s_term.t5[2], buf);
+	/* the graph's caption: processor now, the bars its last 36 minutes */
+	char cpu[16] = "--";
+	if (t.cpu >= 0) snprintf(cpu, sizeof cpu, "%d%%", t.cpu);
+	snprintf(buf, sizeof buf, "cpu  #%s %s# #%s · last 36 min#", hx(t.cpu < 70 ? C_ACCENT : t.cpu < 90 ? C_WARN : C_BAD),
+	         cpu, hx(C_MUTED));
+	set_if_changed(s_term.t5_cap, buf);
 
 	snprintf(buf, sizeof buf, narrow ? "ram  #%s %uK# · %d dBm" : "ram  #%s %uK# free · wifi %d",
 	         hx(t.ram_free < 60000 ? C_WARN : C_ACCENT), t.ram_free / 1024, t.rssi);
 	set_if_changed(s_term.t5[3], buf);
-	graph_set(s_term.t5_graph, HIST_TAB5_BATT);
+	graph_set_peak(s_term.t5_graph, HIST_TAB5_CPU, 10);
 	s_term.t5_at = lv_tick_get();
 }
 
@@ -2844,7 +2903,13 @@ static void term_fill(void)
 		cat_meter(buf, sizeof buf, mem, cells, mem < 80 ? C_ACCENT : C_WARN);
 		set_if_changed(s_term.pi[2], buf);
 	}
-	graph_set(s_term.pi_graph, HIST_PI_CPU);
+	/* the graph's caption: network traffic now, the bars its last 36 minutes */
+	graph_set_peak(s_term.pi_graph, HIST_PI_NET, 4000);
+	char now_r[16];
+	rate_text(s_pi_net, now_r, sizeof now_r);
+	snprintf(buf, sizeof buf, "%s #%s %s# #%s · %s#", s_term.pi_cols >= 30 ? "network" : "net ", hx(C_ACCENT), now_r,
+	         hx(C_MUTED), s_term.pi_cols >= 30 ? "last 36 min" : "36 min");
+	set_if_changed(s_term.pi_cap, buf);
 	term_fill_tab5();
 
 	/* next: the Board's list, in columns */
@@ -3020,6 +3085,7 @@ static void build_term(lv_obj_t *c, int cw, int ch)
 	lv_obj_t *b = term_box(c, px, py, pw, ph, "pi", DET_PI);
 	s_term.pi_cols = term_cols(pw);
 	s_term.pi[0] = term_line(b, font_mono_20, DET_NONE);
+	s_term.pi_cap = term_line(b, font_mono_20, DET_NONE);
 	s_term.pi_graph = graph_create(b, C_OK, 100);
 	lv_obj_set_width(s_term.pi_graph, lv_pct(100));
 	lv_obj_set_flex_grow(s_term.pi_graph, 1);
@@ -3029,11 +3095,13 @@ static void build_term(lv_obj_t *c, int cw, int ch)
 	b = term_box(c, tx, ty, tw, th, "tab5", DET_DEVICE);
 	s_term.t5_cols = term_cols(tw);
 	s_term.t5[0] = term_line(b, font_mono_20, DET_NONE);
+	s_term.t5_cap = term_line(b, font_mono_20, DET_NONE);
 	s_term.t5_graph = graph_create(b, C_OK, 100);
 	lv_obj_set_width(s_term.t5_graph, lv_pct(100));
 	lv_obj_set_flex_grow(s_term.t5_graph, 1);
 	lv_obj_set_style_margin_ver(s_term.t5_graph, 8, 0);
-	for (int i = 1; i < 4; i++) s_term.t5[i] = term_line(b, font_mono_20, DET_NONE);
+	s_term.t5[1] = term_line(b, font_mono_20, DET_NONE); /* battery; [2] unused: the processor is in the caption */
+	s_term.t5[3] = term_line(b, font_mono_20, DET_NONE);
 
 	b = term_box(c, cx, cy, cwid, chh, "clock", DET_WEATHER);
 	s_term.clock = term_line(b, font_mono_64, DET_NONE);
@@ -3871,5 +3939,6 @@ void ui_refresh(void)
 	if (q) {
 		stats_pi(jnum(q, "cpu", 0)); /* the Pi's history for the graphs */
 	}
+	pi_net_update();
 	refresh_tiles();
 }

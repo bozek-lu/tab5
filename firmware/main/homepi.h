@@ -24,6 +24,7 @@ typedef enum {
 	SRC_DIET,       /* diet.json: today's and the next catering day's meals */
 	SRC_FORECAST,   /* Open-Meteo hourly + daily forecast (every 30 min) */
 	SRC_ALERTS,     /* notifications.json: what Pandora flagged (Tab5 camera, battery, updates, Pi trouble) */
+	SRC_NET,        /* Glances network: byte counters per interface, for the Pi's traffic graph */
 	SRC_COUNT
 } homepi_src_t;
 

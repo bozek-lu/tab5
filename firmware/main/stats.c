@@ -20,33 +20,45 @@ static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static tab5_stats_t s_now = {.cpu = -1, .chip_c = -273};
 static temperature_sensor_handle_t s_tsens;
 
-/* History: sums and counts per 10-minute slot, the slot number since start picks the ring position */
+/* History: sums and counts per slot, each series with its own slot length; the slot number since start picks the
+ * ring position */
 static float s_sum[HIST_COUNT][HIST_SLOTS];
 static uint16_t s_cnt[HIST_COUNT][HIST_SLOTS];
-static int64_t s_slot = -1;
+static int64_t s_slot[HIST_COUNT] = {[0 ... HIST_COUNT - 1] = -1};
 
-static int64_t slot_now(void)
+int hist_slot_seconds(hist_t h)
 {
-	return esp_timer_get_time() / 1000000 / HIST_SLOT_SECONDS;
+	return h == HIST_PI_NET || h == HIST_TAB5_CPU ? 60 : 600;
+}
+
+static int64_t slot_now(hist_t h)
+{
+	return esp_timer_get_time() / 1000000 / hist_slot_seconds(h);
+}
+
+/* With s_lock held: move series h to the current slot, clearing the slots skipped since its last sample */
+static int64_t hist_advance(hist_t h)
+{
+	int64_t slot = slot_now(h);
+	if (slot != s_slot[h]) {
+		if (s_slot[h] < 0 || slot - s_slot[h] > HIST_SLOTS) {
+			memset(s_cnt[h], 0, sizeof s_cnt[h]);
+			memset(s_sum[h], 0, sizeof s_sum[h]);
+		} else {
+			for (int64_t k = s_slot[h] + 1; k <= slot; k++) {
+				s_sum[h][k % HIST_SLOTS] = 0;
+				s_cnt[h][k % HIST_SLOTS] = 0;
+			}
+		}
+		s_slot[h] = slot;
+	}
+	return slot;
 }
 
 /* With s_lock held */
 static void hist_add(hist_t h, float v)
 {
-	int64_t slot = slot_now();
-	if (slot != s_slot) { /* clear the slots skipped since the last sample */
-		for (int64_t k = s_slot + 1; k <= slot && k <= s_slot + HIST_SLOTS; k++) {
-			for (int i = 0; i < HIST_COUNT; i++) {
-				s_sum[i][k % HIST_SLOTS] = 0;
-				s_cnt[i][k % HIST_SLOTS] = 0;
-			}
-		}
-		if (s_slot < 0 || slot - s_slot > HIST_SLOTS) {
-			memset(s_cnt, 0, sizeof s_cnt);
-			memset(s_sum, 0, sizeof s_sum);
-		}
-		s_slot = slot;
-	}
+	int64_t slot = hist_advance(h);
 	s_sum[h][slot % HIST_SLOTS] += v;
 	s_cnt[h][slot % HIST_SLOTS]++;
 }
@@ -54,7 +66,7 @@ static void hist_add(hist_t h, float v)
 void stats_history(hist_t h, float out[HIST_SLOTS])
 {
 	portENTER_CRITICAL(&s_lock);
-	int64_t slot = s_slot < 0 ? slot_now() : s_slot;
+	int64_t slot = hist_advance(h); /* so a series that stopped getting samples scrolls on with empty slots */
 	for (int i = 0; i < HIST_SLOTS; i++) {
 		int64_t k = slot - (HIST_SLOTS - 1) + i;
 		int r = (int)(((k % HIST_SLOTS) + HIST_SLOTS) % HIST_SLOTS);
@@ -67,6 +79,13 @@ void stats_pi(float cpu)
 {
 	portENTER_CRITICAL(&s_lock);
 	hist_add(HIST_PI_CPU, cpu);
+	portEXIT_CRITICAL(&s_lock);
+}
+
+void stats_pi_net(float bytes_per_s)
+{
+	portENTER_CRITICAL(&s_lock);
+	hist_add(HIST_PI_NET, bytes_per_s);
 	portEXIT_CRITICAL(&s_lock);
 }
 

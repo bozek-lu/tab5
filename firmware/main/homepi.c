@@ -14,7 +14,7 @@ static const char *TAG = "homepi";
 
 const char *const HOMEPI_SRC_NAME[SRC_COUNT] = {
 	"status.json", "Glances quicklook", "Glances containers", "finance.json", "lotto.json",
-	"receipts.json", "devices.json", "songs.json", "diet.json", "Open-Meteo forecast", "notifications.json",
+	"receipts.json", "devices.json", "songs.json", "diet.json", "Open-Meteo forecast", "notifications.json", "Glances network",
 };
 
 /* Paths on homepi (its address is private: creds_homepi()); the forecast is built in url_for() */
@@ -30,6 +30,7 @@ static const char *const PATHS[SRC_COUNT] = {
 	HOMEPI_STATUS_PATH "diet.json",
 	NULL,
 	HOMEPI_STATUS_PATH "notifications.json",
+	HOMEPI_GLANCES "network",
 };
 
 /* false when the source cannot be fetched (no forecast location set up) */

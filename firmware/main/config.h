@@ -20,7 +20,7 @@
 #endif
 /* On homepi (host from creds_homepi()) */
 #define HOMEPI_STATUS_PATH "/status/"            /* Homepage public/ JSON files */
-#define HOMEPI_GLANCES     ":61208/api/4/"       /* + quicklook, containers */
+#define HOMEPI_GLANCES     ":61208/api/4/"       /* + quicklook, containers, network */
 #define HOMEPI_SONGS_DIR   ":8095/"              /* MIDI files for piano practice */
 #define HOMEPI_SONGS       HOMEPI_SONGS_DIR "songs.json"
 #define HOMEPI_TALK_PORT   8099                  /* walkie-talkie relay (talk.c) */
