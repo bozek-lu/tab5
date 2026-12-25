@@ -72,6 +72,7 @@ static volatile int s_view_req = -1; /* from POST /view, applied by tick() */
 static volatile int s_size_req = -1; /* POST /view?size=: 1 Living room, 0 Normal */
 static void view_clicked(lv_event_t *e);
 static void set_view(view_t v);
+static art_t weather_art(void);
 static bool diet_shown(void); /* Settings: diet and meals shown */
 static void rebuild(void);
 
@@ -91,7 +92,7 @@ static int s_lit = -1;        /* what it is when on: by day or at night */
 static struct {
 	lv_obj_t *containers_dot, *containers, *updated, *wifi_dot, *wifi, *pi_dot, *pi, *batt_dot, *batt, *cam_dot, *cam;
 	lv_obj_t *clock, *date;
-	lv_obj_t *weather_icon, *weather_temp, *weather_sub, *hours;
+	lv_obj_t *weather_cat, *weather_icon, *weather_temp, *weather_sub, *hours;
 	lv_obj_t *uptime, *cpu_bar, *cpu, *mem_bar, *mem, *temp_bar, *temp, *disk, *power;
 	lv_obj_t *budget_title, *fin_updated, *month_out, *spend_bar, *spend_pct, *top_month, *last_month, *balance;
 	lv_obj_t *song_count, *song_title[TILE_SONGS], *song_meta[TILE_SONGS];
@@ -558,10 +559,12 @@ static void build_cat(lv_obj_t *p, int x, int y, int w, int h)
 static void build_clock(lv_obj_t *p, int x, int y, int w, int h)
 {
 	lv_obj_t *t = tile(p, x, y, w, h, DET_WEATHER);
-	bool narrow = w < 350 && ui.landscape;
+	bool narrow = w < 350;
 	ui.clock = text(t, narrow ? font_clock_s : font_clock, C_TEXT, narrow ? 18 : 14, narrow ? 14 : -4, "--:--");
 	ui.date = text(t, font_22, C_MUTED, 22, 150, "waiting for the time…");
 	int wy = h - 124;
+	ui.weather_cat = face_small(t, 2, weather_art());
+	lv_obj_set_pos(ui.weather_cat, w - 80, wy - 12);
 	ui.weather_icon = text(t, font_symbols, C_ACCENT, 20, wy, "");
 	ui.weather_temp = text(t, font_34, C_ACCENT, 92, wy, "–");
 	ui.weather_sub = text_clip(t, font_15, C_MUTED, 22, wy + 52, w - 44, "");
@@ -583,6 +586,7 @@ static void build_pi(lv_obj_t *p, int x, int y, int w, int h)
 		*vals[i] = text_right(t, font_17, C_TEXT, 20, ry, "–");
 	}
 	int by = h - 44;
+	lv_obj_set_pos(face_small(t, 2, ART_RASPBERRY), w - 80, h - 64 - 6);
 	text(t, font_15, C_MUTED, 20, by + 2, "Free");
 	ui.disk = text(t, font_17, C_TEXT, 64, by, "–");
 	text(t, font_15, C_MUTED, w / 2 + 10, by + 2, "Power");
@@ -603,6 +607,7 @@ static void build_budget(lv_obj_t *p, int x, int y, int w, int h)
 	lv_obj_set_flag(ui.fin_updated, LV_OBJ_FLAG_HIDDEN, w < 310); /* no room next to "BUDGET · DECEMBER" */
 	text(t, font_17, C_MUTED, 20, 54, "Spent this month");
 	ui.month_out = text(t, font_44, C_TEXT, 20, 76, "–");
+	lv_obj_set_pos(face_small(t, 2, ART_MONEY), w - 84, 62);
 	ui.spend_bar = bar(t, 20, 138, w - 40);
 	ui.spend_pct = text_clip(t, font_15, C_MUTED, 20, 152, w - 40, "");
 	ui.top_month = text_clip(t, font_15, C_MUTED, 20, 176, w - 40, "");
@@ -631,6 +636,10 @@ static void build_piano(lv_obj_t *p, int x, int y, int w, int h)
 		ui.song_title[i] = text_clip(b, font_17, C_TEXT, 14, 7, w - 68, "");
 		ui.song_meta[i] = text_clip(b, font_14, C_MUTED, 14, 31, w - 68, "");
 	}
+	int top = 52 + TILE_SONGS * 64 - 8, room = h - 76 - top;
+	if (room >= 64) {
+		lv_obj_set_pos(face_small(t, 2, ART_PIANO), (w - 64) / 2, top + (room - 64) / 2);
+	}
 	/* the one filled button on the dashboard */
 	lv_obj_t *go = button(t, font_20, "Practice", practice_clicked);
 	lv_obj_set_pos(go, 20, h - 76);
@@ -645,7 +654,8 @@ static void build_lotto(lv_obj_t *p, int x, int y, int w, int h)
 {
 	lv_obj_t *t = tile(p, x, y, w, h, DET_LOTTO);
 	tile_title(t, "LOTTO");
-	ui.lotto_prize = text_clip(t, font_34, C_ACCENT, 20, 50, w - 40, "–");
+	lv_obj_set_pos(face_small(t, 2, ART_LOTTO), w - 84, 18);
+	ui.lotto_prize = text_clip(t, font_34, C_ACCENT, 20, 50, w - 112, "–");
 	ui.lotto_when = text_clip(t, font_17, C_TEXT, 20, 98, w - 40, "");
 	ui.lotto_euro = text_clip(t, font_15, C_MUTED, 20, h - 74, w - 40, "");
 	ui.lotto_last = text_clip(t, font_15, C_MUTED, 20, h - 48, w - 40, "");
@@ -819,6 +829,7 @@ static void cam_warning_build(void)
 	lv_obj_add_flag(s_cam_warn, LV_OBJ_FLAG_CLICKABLE);
 	lv_obj_remove_flag(s_cam_warn, LV_OBJ_FLAG_SCROLLABLE);
 
+	face_small(s_cam_warn, 5, ART_CAMERA);
 	lv_obj_t *l = lv_label_create(s_cam_warn);
 	lv_obj_set_style_text_font(l, font_44, 0);
 	lv_obj_set_style_text_color(l, lv_color_white(), 0);
@@ -1845,23 +1856,24 @@ static const opt_t OPT_DIET[] = {{"Show", 1}, {"Hide", 0}};
 static const opt_t OPT_SIZE[] = {{"Normal", 0}, {"Living room", 1}};
 static const struct {
 	const char *label;
+	art_t art;
 	const opt_t *opt;
 	int n;
 } SETTING[SET_N] = {
 #define OPTS(a) a, sizeof a / sizeof a[0]
-	[SET_VIEW] = {"View", OPTS(OPT_VIEW)},
-	[SET_SIZE] = {"Text size", OPTS(OPT_SIZE)},
-	[SET_THEME] = {"Colours", OPTS(OPT_THEME)},
-	[SET_DIET] = {"Diet and meals", OPTS(OPT_DIET)},
-	[SET_ROT] = {"Screen turns", OPTS(OPT_ROT)},
-	[SET_DAY] = {"Brightness by day", OPTS(OPT_DAY)},
-	[SET_NIGHT] = {"Brightness at night", OPTS(OPT_NIGHT)},
-	[SET_FROM] = {"Night from", OPTS(OPT_FROM)},
-	[SET_TO] = {"Night until", OPTS(OPT_TO)},
-	[SET_OFF] = {"Screen off on battery", OPTS(OPT_OFF)},
-	[SET_CHARGE] = {"Battery charging", OPTS(OPT_CHARGE)},
-	[SET_TALK] = {"Talk", OPTS(OPT_TALK)},
-	[SET_PANDORA] = {"Pandora", OPTS(OPT_PANDORA)},
+	[SET_VIEW] = {"View", ART_TABLET, OPTS(OPT_VIEW)},
+	[SET_SIZE] = {"Text size", ART_BOOK, OPTS(OPT_SIZE)},
+	[SET_THEME] = {"Colours", ART_PAINT, OPTS(OPT_THEME)},
+	[SET_DIET] = {"Diet and meals", ART_CHEF, OPTS(OPT_DIET)},
+	[SET_ROT] = {"Screen turns", ART_STRETCH, OPTS(OPT_ROT)},
+	[SET_DAY] = {"Brightness by day", ART_SUN, OPTS(OPT_DAY)},
+	[SET_NIGHT] = {"Brightness at night", ART_NIGHT, OPTS(OPT_NIGHT)},
+	[SET_FROM] = {"Night from", ART_SLEEP, OPTS(OPT_FROM)},
+	[SET_TO] = {"Night until", ART_CLOCK, OPTS(OPT_TO)},
+	[SET_OFF] = {"Screen off on battery", ART_LOAF, OPTS(OPT_OFF)},
+	[SET_CHARGE] = {"Battery charging", ART_BATTERY, OPTS(OPT_CHARGE)},
+	[SET_TALK] = {"Talk", ART_TALK, OPTS(OPT_TALK)},
+	[SET_PANDORA] = {"Pandora", ART_WAVE, OPTS(OPT_PANDORA)},
 #undef OPTS
 };
 
@@ -1951,13 +1963,16 @@ static void detail_settings(void)
 		lv_obj_set_size(r, lv_pct(100), LV_SIZE_CONTENT);
 		lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW_WRAP);
 		lv_obj_set_flex_align(r, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-		lv_obj_set_style_pad_ver(r, 8, 0);
+		lv_obj_set_style_pad_ver(r, 4, 0);
 		lv_obj_set_style_pad_row(r, 8, 0);
 		lv_obj_set_style_border_color(r, C_LINE, 0);
 		lv_obj_set_style_border_width(r, 1, 0);
 		lv_obj_set_style_border_side(r, LV_BORDER_SIDE_BOTTOM, 0);
 		passive(r);
-		text(r, font_17, C_TEXT, 0, 0, SETTING[id].label);
+		lv_obj_t *name = row(r, 16);
+		lv_obj_set_flex_align(name, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+		face_small(name, 2, SETTING[id].art);
+		text(name, font_17, C_TEXT, 0, 0, SETTING[id].label);
 		lv_obj_t *seg = row(r, 6);
 		int cur = setting_value(id);
 		for (int i = 0; i < SETTING[id].n; i++) {
@@ -2321,6 +2336,20 @@ static const char *const DETAIL_TITLE[] = {
 	[DET_TALK] = "Talk", [DET_YEAR] = "Year in review", [DET_GUEST] = "Guest Wi-Fi",
 };
 
+/* Pandora beside each title */
+static const uint8_t DETAIL_ART[] = {
+	[DET_DEVICE] = ART_TABLET, [DET_SOURCES] = ART_BOX,     [DET_WEATHER] = ART_CLOUD,     [DET_PI] = ART_RASPBERRY,
+	[DET_CLAUDE] = ART_ROBOT,  [DET_BUDGET] = ART_MONEY,    [DET_PIANO] = ART_PIANO,       [DET_PANDORA] = ART_LOVE,
+	[DET_LOTTO] = ART_LOTTO,   [DET_RECEIPTS] = ART_RECEIPT, [DET_DEVICES] = ART_DETECTIVE, [DET_DIET] = ART_CHEF,
+	[DET_CAMERA] = ART_CAMERA, [DET_ALERTS] = ART_ALARM,    [DET_SETTINGS] = ART_GEAR,     [DET_TALK] = ART_TALK,
+	[DET_YEAR] = ART_CALENDAR, [DET_GUEST] = ART_WIFI,
+};
+
+static art_t detail_art(detail_t d)
+{
+	return d == DET_WEATHER ? weather_art() : d == DET_CAMERA && camera_blocked() ? ART_LOCK : DETAIL_ART[d];
+}
+
 static void open_detail(detail_t d)
 {
 	close_detail(NULL);
@@ -2347,7 +2376,8 @@ static void open_detail(detail_t d)
 	lv_obj_set_style_border_width(panel, 1, 0);
 	lv_obj_remove_flag(panel, LV_OBJ_FLAG_SCROLLABLE); /* clickable: taps inside do not close it */
 
-	text(panel, font_26, C_TEXT, 28, 22, DETAIL_TITLE[d]);
+	lv_obj_set_pos(face_small(panel, 2, detail_art(d)), 28, 10);
+	text(panel, font_26, C_TEXT, 108, 26, DETAIL_TITLE[d]);
 	lv_obj_t *x = lv_obj_create(panel);
 	lv_obj_remove_style_all(x);
 	lv_obj_set_size(x, 64, 64);
@@ -2947,6 +2977,7 @@ static void refresh_bento_big(void)
 	const cJSON *s = doc(SRC_STATUS);
 	if (s) {
 		lv_label_set_text(ui.weather_icon, weather_symbol(jstr(s, "weather_sky")));
+		face_small_set(ui.weather_cat, weather_art());
 		weather_text(s, buf, sizeof buf, sub, sizeof sub, NULL, 0);
 		set(ui.weather_temp, buf);
 		set(ui.weather_sub, sub);
@@ -4014,6 +4045,7 @@ static void refresh_bento(void)
 	const cJSON *s = doc(SRC_STATUS);
 	if (s) {
 		lv_label_set_text(ui.weather_icon, weather_symbol(jstr(s, "weather_sky")));
+		face_small_set(ui.weather_cat, weather_art());
 		weather_text(s, buf, sizeof buf, sub, sizeof sub, NULL, 0);
 		set(ui.weather_temp, buf);
 		set(ui.weather_sub, sub);
@@ -4257,6 +4289,24 @@ bool ui_reminder_shown(void)
 
 /* What she is up to, from what is going on at home, the weather and the time of day. Every 10 minutes she may change her
  * mind. */
+/* What homepi's words for the sky look like (weather.py) */
+static art_t weather_art(void)
+{
+	static const struct {
+		const char *word;
+		art_t art;
+	} SKY[] = {{"nieg", ART_SNOW}, {"nie\u017c", ART_SNOW}, {"deszcz", ART_RAIN}, {"ulew", ART_RAIN}, {"awk", ART_RAIN},
+	           {"burz", ART_RAIN}, {"pochmur", ART_CLOUD}, {"zachmurz", ART_CLOUD}, {"mg", ART_CLOUD}, {"zmien", ART_CLOUD}, {"brak", ART_CLOUD}};
+	const char *sky = jstr(doc(SRC_STATUS), "weather_sky");
+	for (int i = 0; i < sizeof SKY / sizeof SKY[0]; i++) {
+		if (strstr(sky, SKY[i].word)) {
+			return SKY[i].art;
+		}
+	}
+	struct tm tm;
+	return *sky && !(time_ok(&tm) && (tm.tm_hour < 7 || tm.tm_hour >= 20)) ? ART_SUN : ART_NIGHT;
+}
+
 static art_t cat_mood(const char **why)
 {
 	static bool played;
@@ -4298,7 +4348,7 @@ static art_t cat_mood(const char **why)
 	static const idea_t MORNING[] = {{ART_HUNGRY, "The bowl is empty"}, {ART_STRETCH, "Stretching"}, {ART_GRUMPY, "It is too early"},
 	                                 {ART_WAVE, "Good morning"}},
 	                    DAY[] = {{ART_LOAF, "Being a loaf"}, {ART_SLEEP, "Napping"}, {ART_BOX, "Found a box"}, {ART_SIT, "Watching you"},
-	                             {ART_COMPUTER, "Helping homepi"}, {ART_STRETCH, "Stretching"}},
+	                             {ART_COMPUTER, "Helping homepi"}, {ART_BOOK, "Reading"}, {ART_DETECTIVE, "Looking for clues"}, {ART_STRETCH, "Stretching"}},
 	                    EVENING[] = {{ART_SIT, "Watching you"}, {ART_BOX, "In the mood to play"}, {ART_LOAF, "Being a loaf"},
 	                                 {ART_HUNGRY, "Time for supper"}, {ART_WAVE, "Glad you are home"}},
 	                    LATE[] = {{ART_NIGHT, "Looking at the moon"}, {ART_LOAF, "Getting sleepy"}};
@@ -4323,15 +4373,6 @@ static art_t cat_mood(const char **why)
 }
 
 /* A picture that goes with what she has just said, while it stands out */
-static art_t cat_saying(const char *w)
-{
-	return strstr(w, "Saldo") || strstr(w, " zł") ? ART_MONEY
-	       : strstr(w, "deszcz") || strstr(w, "Deszcz") || strstr(w, "parasol") ? ART_RAIN
-	       : strstr(w, "pian") || strstr(w, "Pian") ? ART_PIANO
-	       : strstr(w, "zaktualizowan") ? ART_CODE
-	       : strstr(w, "misk") || strstr(w, "Misk") ? ART_HUNGRY : ART_WAVE;
-}
-
 static const cJSON *cat_messages(void)
 {
 	return doc(SRC_PANDORA);
@@ -4391,7 +4432,7 @@ static void cat_tick(void)
 	static bool lit;
 	if (spoke) {
 		lit = true;
-		if (!is_alarmed) face_moment(cat_saying(ui.says ? lv_obj_get_user_data(ui.says) ?: "" : ""), 25000);
+		if (!is_alarmed) face_moment(pandora_latest_art(), 25000);
 		lit_at = lv_tick_get();
 	} else if (lit && lv_tick_elaps(lit_at) > 25000) {
 		lit = false;

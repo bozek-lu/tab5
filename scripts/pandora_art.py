@@ -2,6 +2,8 @@
 
 python scripts/pandora_art.py header firmware/main/pandora_art.h   the pictures for the firmware (face.c)
 python scripts/pandora_art.py stickers <folder>                    WebP, for Pandora on Telegram (raspberry-projects)
+python scripts/pandora_art.py web <folder>                         small PNG tiles for homepi's dashboard (raspberry-projects)
+python scripts/pandora_art.py uri <name>                           one picture as a data: address, to paste into a page
 python scripts/pandora_art.py png <folder>                         PNGs: tiles, stickers with a white edge, other styles
                                                                    (needs Pillow)
 """
@@ -173,7 +175,120 @@ def _(p):
     for x in range(7,25,2): p.dot(x,28,'c'); p.dot(x+1,27,'c')
     p.rect(9,25,12,28,'K'); p.rect(19,25,22,28,'K'); p.dot(10,28,'S'); p.dot(20,28,'S')
     p.rect(26,23,29,27,'H'); p.rect(26,23,29,23,'t'); p.rect(30,24,30,25,'H'); p.dot(27,21,'W'); p.dot(28,20,'W')
-BG=dict(code='V',sleep='V',night='V',rain='b',alarm='O',love='P',computer='G',money='G',box='Y',hungry='A')
+# ---------- for one panel, setting or command each: the cat on the left, the thing on the right ----------
+def left(p,eyes='open',mouth='w',whisk=True):
+    sit_body(p,2,21); head(p,2,8,eyes,mouth,whisk)
+def paw(p,y): p.art(14,y,["KKKK.","KKKKK","..KKK"])
+@art('gear')
+def _(p):
+    left(p); paw(p,23)
+    p.art(20,3,["....CCC....",".CC.CCC.CC.",".CCCCCCCCC.","..CCc.cCC..","CCCc...cCCC","CCC.....CCC","CCCc...cCCC","..CCc.cCC..",".CCCCCCCCC.",".CC.CCC.CC.","....CCC...."])
+    p.art(18,16,["H..H","H..H","HHHH",".HH.",".HH.",".HH.",".HH.",".HH.",".HH.",".RR."])
+@art('wifi')
+def _(p):
+    left(p)
+    p.art(18,2,["...WWWWWWW...",".WW.......WW.","W...WWWWW...W","..WW.....WW..",".....WWW.....","....W...W....","......W......",".....WWW.....","......W......"])
+    p.rect(21,18,21,24,'c'); p.rect(28,18,28,24,'c'); p.rect(19,24,30,28,'C'); p.rect(19,28,30,28,'c'); p.dot(21,26,'G'); p.dot(23,26,'G'); p.dot(25,26,'Y')
+@art('receipt')
+def _(p):
+    left(p,'half'); p.rect(20,4,29,27,'W')
+    for x in range(20,30,2): p.dot(x,28,'W')
+    p.rect(22,6,27,6,'M')
+    for y in(9,12,15,18): p.rect(21,y,24,y,'c'); p.rect(27,y,28,y,'c')
+    p.rect(21,21,28,21,'M'); p.rect(21,23,24,24,'H'); p.rect(26,23,28,24,'H'); paw(p,22)
+@art('lotto')
+def _(p):
+    left(p,'big','o')
+    for x,y,c in((22,2,'H'),(25,10,'Y'),(20,17,'P'),(25,24,'G')): p.art(x,y,[r.replace('X',c) for r in(".XXXX.","XLXXXX","XXWWXX","XXWWXX","XXXXXX",".XXXX.")])
+@art('talk')
+def _(p):
+    left(p,'happy','o'); p.rect(22,2,23,9,'c'); p.rect(21,9,29,28,'Y'); p.rect(21,27,29,28,'O'); p.rect(23,11,27,14,'v'); p.rect(24,12,25,12,'G')
+    for y in(17,19,21): p.rect(23,y,27,y,'K')
+    p.rect(23,24,24,25,'H'); p.rect(26,24,27,25,'c'); p.art(26,2,["W...",".W.W",".W.W","W..W",".W.W",".W.W","W..."]); paw(p,23)
+@art('camera')
+def _(p):
+    head(p,8,4); p.rect(12,17,19,18,'c'); p.rect(6,19,25,29,'c'); p.rect(6,21,25,22,'C'); p.rect(21,17,23,18,'H'); p.rect(7,19,9,20,'Y')
+    p.art(11,19,["...KKKK...",".KKbbbbKK.",".KbbBBbbK.","KbbBLBBbbK","KbbBBBBbbK","KbbBBBBbbK","KbbbBBbbbK",".KbbbbbbK.",".KKbbbbKK.","...KKKK..."])
+    p.rect(4,23,7,27,'K'); p.rect(24,23,27,27,'K'); p.dot(6,24,'S'); p.dot(25,24,'S')
+@art('sun')
+def _(p):
+    p.art(20,1,["....Y....",".Y.....Y.","...YYY...","..YYYYY..","Y.YYYYY.Y","..YYYYY..","...YYY...",".Y.....Y.","....Y...."])
+    left(p,'happy')
+    for x in(4,11): p.rect(x,13,x+4,17,'H'); p.rect(x+1,14,x+3,16,'v'); p.dot(x+1,14,'W')
+    p.rect(9,14,10,14,'H'); p.art(21,14,["..HHHHH..",".HHHHHHH.","HHWHHWHHH","....c....","....c....","....c....","....c....","....c....","....c....","....c....","....c....",".YYYYYYY.","YYYYYYYYY"])
+@art('snow')
+def _(p):
+    for x,y in((3,4),(27,3),(29,11),(2,14),(26,18),(4,22),(28,25),(6,9),(24,8)): p.rect(x,y,x+1,y+1,'W')
+    sit_body(p,8,20); head(p,8,8,'half'); p.rect(1,29,30,29,'W')
+    p.art(9,2,[".....WWW......",".....WWW......","...HHHHHHHH...","..HHHHHHHHHH..",".HWHHWHHWHHWH.","HHHHHHHHHHHHHH","WWWWWWWWWWWWWW"])
+    p.rect(9,21,22,23,'H'); p.rect(18,23,21,28,'H'); p.rect(11,21,12,23,'W'); p.rect(16,21,17,23,'W'); p.rect(18,26,21,26,'W')
+@art('cloud')
+def _(p):
+    p.art(1,1,["....WWWW......","..WWWWWWWW....",".WWWWWWWWWWWW.","WWWWWWWWWWWWWW",".CCCCCCCCCCCC."]); p.art(17,4,["...WWWWW.....",".WWWWWWWWW...","WWWWWWWWWWWW.","CCCCCCCCCCCC."])
+    sit_body(p,8,20); head(p,8,8,'half')
+@art('calendar')
+def _(p):
+    left(p,'happy'); p.rect(19,9,30,26,'W'); p.rect(19,9,30,12,'H'); p.rect(21,7,22,10,'c'); p.rect(27,7,28,10,'c')
+    for y in(14,17,20,23):
+        for x in(20,23,26): p.rect(x,y,x+1,y+1,'C')
+    p.rect(26,20,28,22,'H'); p.rect(19,26,30,26,'C'); paw(p,23)
+@art('clock')
+def _(p):
+    left(p); p.art(18,8,[".YYY.....YYY.","YYYYY...YYYYY","YYY..HHH..YYY","Y..HHWWWHH..Y","..HWWWKWWWH..",".HWWWWKWWWWH.",".HWWWWKWWWWH.","HWWWWWKWWWWWH","HWWWWWKKKWWWH","HWWWWWWWWWWWH",".HWWWWWWWWWH.",".HWWWWWWWWWH.","..HWWWWWWWH..","...HHWWWHH...","..KK.HHH.KK..",".KK.......KK."])
+    p.art(27,2,["W..","..W","W.."])
+@art('raspberry')
+def _(p):
+    left(p,'big'); p.art(19,10,["...GG..GG...","....GGGG....","..GGGGGGGG..","...GHHHHG...","..HHPHHPHH..",".HHHHHHHHHH.",".HPHHPHHPHH.","HHHHHHHHHHHH","HHRHHRHHRHHH","HHHHHHHHHHHH",".HHRHHRHHRH.",".HHHHHHHHHH.","..HHRHHRHH..","...HHHHHH...",".....HH....."]); p.rect(24,7,25,10,'T'); paw(p,23)
+@art('tablet')
+def _(p):
+    head(p,8,2); p.rect(3,16,28,30,'c'); p.rect(4,17,27,29,'v')
+    p.rect(5,18,13,23,'S'); p.art(6,19,["WWW...W","..W..WW","WW....W","WWW...W"])
+    p.rect(15,18,20,23,'O'); p.rect(22,18,26,23,'G'); p.rect(5,25,10,28,'B'); p.rect(12,25,18,28,'P'); p.rect(20,25,26,28,'Y')
+    p.rect(8,15,11,18,'K'); p.rect(20,15,23,18,'K'); p.dot(9,18,'S'); p.dot(21,18,'S')
+@art('detective')
+def _(p):
+    left(p); p.art(3,2,[".....TTTT.....","...TTtTTtTT...","..TtTTtTTtTT..",".TTTtTTtTTtTT.","tttttttttttttt"][:5]); p.rect(1,7,18,8,'t')
+    p.art(18,7,["...ccccc....",".ccZZZZZcc..",".cZWWZZZZc..","cZWWZZZZZZc.","cZWZZZZZZZc.","cZZZZZZZZZc.","cZZZZZZZZZc.",".cZZZZZZZc..",".ccZZZZZcc..","...cccccTT..",".........TTT","..........TT"]); p.rect(28,19,30,21,'T'); p.rect(29,22,31,24,'t')
+@art('lock')
+def _(p):
+    left(p); p.art(19,8,["...CCCCCC...","..CCCCCCCC..","..CC....CC..","..CC....CC..","..CC....CC..","..CC....CC..","YYYYYYYYYYYY","YYYYYYYYYYYY","YYYYKKKKYYYY","YYYYKKKKYYYY","YYYYYKKYYYYY","YYYYYKKYYYYY","YYYYYKKYYYYY","YYYYYYYYYYYY","YYYYYYYYYYYY","OOOOOOOOOOOO"]); paw(p,23)
+@art('battery')
+def _(p):
+    left(p); p.rect(23,3,27,5,'C'); p.rect(20,5,30,28,'C'); p.rect(21,6,29,27,'v'); p.rect(21,12,29,27,'G')
+    p.art(22,14,["....YY.","...YYY.","..YYY..",".YYYYYY","...YYY.","..YYY..",".YYY...",".YY...."]); paw(p,23)
+@art('paint')
+def _(p):
+    left(p,'happy'); p.rect(3,17,4,18,'B'); p.dot(15,10,'H')
+    p.art(18,12,["...TTTTTTT...",".TTTTHHTTTTT.",".TBBTHHTTYYT.","TTBBTTTTTYYTT","TTTTTTTTTTTTT","TTTTTTTTTGGTT","TPPTTTTTTGGTT","TPPTT..TTTTT.",".TTTT..TTTT..","..TTTTTTT...."])
+    p.art(20,2,["H.......","HH......",".cT.....","..TT....","...TT...","....TT..",".....TT.","......TT",".......T"]); p.rect(16,24,20,25,'K')
+@art('book')
+def _(p):
+    sit_body(p,8,17); head(p,8,4,'open','w',False)
+    for x in(10,17): p.rect(x,9,x+4,9,'C'); p.rect(x,13,x+4,13,'C'); p.rect(x,9,x,13,'C'); p.rect(x+4,9,x+4,13,'C')
+    p.rect(15,10,16,10,'C')
+    p.rect(3,19,28,29,'H'); p.rect(4,18,15,28,'W'); p.rect(16,18,27,28,'W'); p.rect(15,18,16,28,'C')
+    for y in(20,22,24,26): p.rect(6,y,13,y,'c'); p.rect(18,y,25,y,'c')
+    p.rect(2,22,4,25,'K'); p.rect(27,22,29,25,'K')
+@art('chef')
+def _(p):
+    sit_body(p,8,20); head(p,8,8,'happy','o')
+    p.art(9,1,["...WWWWWWWW...",".WWWWWWWWWWWW.","WWWWWWWWWWWWWW","WWWCWWWWWWCWWW",".WWWCWWWWCWWW.","..WWWWWWWWWW..","..WWWWWWWWWW..","..CCCCCCCCCC.."])
+    p.rect(3,28,28,29,'C'); p.rect(6,30,25,30,'c'); p.art(6,24,["..GGG...TTTT....HHH.",".GGGGG.TTtTTT..HHWHH","GGGGGGTTTTtTTT.HHHHH","GGGGGGTTTTTTTT.HHHHH"])
+@art('trophy')
+def _(p):
+    left(p,'happy','o'); p.art(18,8,["..YYYYYYYYY..","YYYLYYYYYYYYY","Y.YLYYYYYYY.Y","Y.YLYYYYYYY.Y","YYYLYYYYYYYYY","...YYYYYYY...","....YYYYY....",".....YYY.....","......O......","......O......","....OOOOO....","...TTTTTTT...","...TTTTTTT..."])
+    for x,y,c in((4,3,'H'),(12,2,'G'),(22,3,'P'),(28,4,'H'),(18,5,'Y'),(29,24,'G'),(20,25,'H')): p.rect(x,y,x+1,y,c)
+@art('robot')
+def _(p):
+    left(p); p.rect(24,4,24,7,'c'); p.rect(23,2,25,4,'H'); p.rect(19,8,30,17,'C'); p.rect(20,10,29,14,'v'); p.rect(21,11,22,13,'B'); p.rect(27,11,28,13,'B'); p.rect(23,16,26,16,'c')
+    p.rect(21,18,28,27,'c'); p.rect(23,20,26,23,'Y'); p.rect(29,19,30,24,'C'); p.rect(18,19,20,20,'C'); p.rect(21,28,23,29,'C'); p.rect(26,28,28,29,'C'); paw(p,22)
+@art('chart')
+def _(p):
+    left(p,'half'); p.rect(18,6,31,22,'T'); p.rect(19,7,30,21,'W'); p.rect(20,20,29,20,'c')
+    p.rect(20,16,21,19,'G'); p.rect(23,13,24,19,'B'); p.rect(26,9,27,19,'H'); p.rect(20,23,20,29,'T'); p.rect(29,23,29,29,'T'); paw(p,24)
+BG=dict(gear='Z',wifi='b',receipt='G',lotto='V',talk='O',camera='Z',sun='B',snow='Z',cloud='B',calendar='P',clock='B',raspberry='Y',tablet='P',
+    detective='G',lock='b',battery='b',paint='C',book='B',chef='O',trophy='b',robot='V',chart='Z',
+    code='V',sleep='V',night='V',rain='b',alarm='O',love='P',computer='G',money='G',box='Y',hungry='A')
 def make(n):
     p=Pic(BG.get(n,'A')); ART[n](p); return p
 
@@ -223,6 +338,14 @@ def big_sticker(n):
 def stickers(out):
     os.makedirs(out,exist_ok=True)
     for n in ART: big_sticker(n).save(f'{out}/{n}.webp',lossless=True)
+def web(out):
+    os.makedirs(out,exist_ok=True)
+    for n in ART: make(n).image(4).save(f'{out}/{n}.png',optimize=True)
+def data_uri(n):
+    import base64,io
+    b=io.BytesIO(); make(n).image().quantize(32).save(b,'PNG',optimize=True)
+    return 'data:image/png;base64,'+base64.b64encode(b.getvalue()).decode()
+def uri(n): print(data_uri(n))
 def pngs(out):
     from PIL import Image
     names=list(ART)
@@ -249,7 +372,7 @@ def header(path):
         p=make(n)
         o.append(f'\t[ART_{n.upper()}] = {{{p.eyes[0]}, {p.eyes[1]}, EYES_{p.eyes[2].upper()}, {p.mouth[0]}, {p.mouth[1]}, MOUTH_{p.mouth[2].upper()}, {{')
         o+=['\t\t"'+''.join(p.p.get((x,y),'.') for x in range(32))+'",' for y in range(32)]+['\t}},']
-    o+=['};','#endif','']
+    o+=['};','','/* as homepi names them */','static const char *const ART_NAME[ART_COUNT] = {']+[f'\t"{n}",' for n in ART]+['};','#endif','']
     open(path,'w',newline='\n').write('\n'.join(o))
 if __name__=='__main__':
-    {'header':header,'png':pngs,'stickers':stickers}[sys.argv[1]](sys.argv[2])
+    {'header':header,'png':pngs,'stickers':stickers,'web':web,'uri':uri}[sys.argv[1]](sys.argv[2])

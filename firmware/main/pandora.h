@@ -10,6 +10,7 @@
 #include <stddef.h>
 
 #include "cJSON.h"
+#include "face.h"
 #include "lvgl.h"
 
 /* messages: the newest document (SRC_PANDORA) or NULL */
@@ -21,6 +22,8 @@ bool pandora_update(bool may_speak, bool *spoke);
 int pandora_unread(void);
 /* The last thing she said by herself, cut to size, and when ("18:42", "yesterday 18:42 · Diun"). False when there is none. */
 bool pandora_latest(char *text, size_t size, char *when, size_t when_size);
+/* Its picture: homepi picks it, the same as the sticker in Telegram */
+art_t pandora_latest_art(void);
 /* Fill her panel: face, mood line, messages. Marks them as read. */
 void pandora_panel(lv_obj_t *body, const char *mood);
 /* The panel is as it was opened: nothing unfolded, no older pages */

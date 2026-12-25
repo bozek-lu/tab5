@@ -22,6 +22,7 @@
 
 static const char *TAG = "pandora";
 
+#define ROW_ART     80 /* room for the picture of a message */
 #define SHORT_BYTES 230  /* a folded message in the list: this much, at most SHORT_LINES lines */
 #define SHORT_LINES 3
 #define FRESH_S     3600 /* older news is only in the list: she says nothing */
@@ -282,7 +283,7 @@ static void row_clicked(lv_event_t *e)
 	lv_obj_set_flag(r->holder, LV_OBJ_FLAG_HIDDEN, !r->open);
 	if (r->open && lv_obj_get_child_count(r->holder) == 0) {
 		text(r->holder, font_17, C_MUTED, 0, 0, "Getting the photo…");
-		ask((job_t){JOB_PHOTO, r->id, LV_MIN(lv_obj_get_content_width(s_list), 1280), PHOTO_MAX_H});
+		ask((job_t){JOB_PHOTO, r->id, LV_MIN(lv_obj_get_content_width(s_list) - ROW_ART, 1280), PHOTO_MAX_H});
 	}
 }
 
@@ -320,6 +321,13 @@ static void row_add(const cJSON *it)
 	lv_obj_set_user_data(o, r);
 	lv_obj_add_event_cb(o, row_clicked, LV_EVENT_CLICKED, r);
 	lv_obj_add_event_cb(o, row_gone, LV_EVENT_DELETE, r);
+
+	/* the same picture as the sticker in Telegram, left of the words */
+	lv_obj_set_style_pad_left(o, ROW_ART, 0);
+	lv_obj_set_style_min_height(o, 24 + 2 * FACE_DOTS, 0);
+	lv_obj_t *art = face_small(o, 2, face_art(jstr(it, "art")));
+	lv_obj_add_flag(art, LV_OBJ_FLAG_IGNORE_LAYOUT);
+	lv_obj_set_pos(art, -ROW_ART, 0);
 
 	lv_obj_t *top = lv_obj_create(o);
 	lv_obj_remove_style_all(top);
@@ -367,6 +375,18 @@ static void list_gone(lv_event_t *e)
 	if (lv_event_get_target_obj(e) == s_list) {
 		s_list = s_older = NULL;
 	}
+}
+
+art_t pandora_latest_art(void)
+{
+	const cJSON *it;
+	cJSON_ArrayForEach(it, cJSON_GetObjectItem(s_get(), "items"))
+	{
+		if (!is_reply(it)) {
+			return face_art(jstr(it, "art"));
+		}
+	}
+	return ART_WAVE;
 }
 
 void pandora_panel(lv_obj_t *body, const char *mood)

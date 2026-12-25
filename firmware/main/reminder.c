@@ -10,6 +10,7 @@
 #include "fonts.h"
 #include "nvs.h"
 #include "talk.h"
+#include "face.h"
 #include "ui_kit.h"
 
 static const char *TAG = "reminder";
@@ -168,6 +169,12 @@ static void card_open(const char *words)
 		snprintf(head, sizeof head, "Reminder · %d %s %02d:%02d", a.tm_mday, MON[a.tm_mon % 12], a.tm_hour, a.tm_min);
 	}
 	card_label(font_26, C_ACCENT, head);
+
+	lv_obj_t *cat = lv_obj_create(s_card); /* in the middle, whatever the rotation */
+	lv_obj_remove_style_all(cat);
+	passive(cat);
+	lv_obj_set_size(cat, lv_pct(100), 4 * FACE_DOTS);
+	lv_obj_center(face_small(cat, 4, ART_CLOCK));
 
 	lv_obj_t *mid = lv_obj_create(s_card);
 	lv_obj_remove_style_all(mid);

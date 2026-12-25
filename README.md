@@ -10,6 +10,7 @@ ESP32-C6 for Wi-Fi) that turns it into the always-on screen of **homepi**, the R
 - **Pandora**: the Telegram bot's black cat in pixel art, in every view, with the last thing she said. Her picture follows
   what is going on: umbrella in the rain, siren when something stopped, piano after practice, asleep at night. She blinks and
   looks around. Tap her for everything she sent, photos included. A few times a day she says something only here.
+  Panels, Bento tiles, Settings rows, reminders and practice each have a picture of their own.
 - **Turns with the device**: landscape or portrait, from the BMI270 motion sensor.
 - **Flip to silence**: put it face down and the screen goes off and nobody can talk to it; pick it up to undo both.
 - **Reminders**: what you tell Pandora to remind you of covers the screen at its time and chimes, with Done, 10 min and
@@ -125,7 +126,7 @@ brightness are in `firmware/main/config.h`.
 
 Pandora's messages come from `:8100/messages.json` on homepi, which answers only the Tab5: they include receipts and the
 balance. Her panels show the balance as `***` until a message is opened. Her pictures are drawn by `scripts/pandora_art.py`,
-which also makes the bot's stickers.
+which also makes the bot's stickers and the icons of homepi's dashboard.
 
 ## Wi-Fi
 

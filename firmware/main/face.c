@@ -8,6 +8,7 @@
 
 #define N         ART_DOTS
 #define MAX_FACES 4
+#define MAX_SMALL 24 /* more than that are drawn too, but do not move */
 #define STEP_MS   60
 #define BLINK_N   4  /* steps of a blink: half, closed, closed, half */
 #define PEEK_N    14 /* asleep: one look at you instead */
@@ -17,6 +18,11 @@ static art_t s_mood = ART_SIT, s_moment;
 static uint32_t s_moment_at, s_moment_ms, s_talk_at, s_talk_ms;
 static bool s_frozen;
 static char s_dots[N][N];
+/* Pictures of their own (face_small): one of them at a time blinks or glances */
+static struct {
+	lv_obj_t *o;
+	int8_t lid, look;
+} s_small[MAX_SMALL];
 
 /* ---------- the picture ---------- */
 
@@ -116,7 +122,7 @@ static void compose(char g[N][N], art_t art, int lid, int look, bool talk)
 /* ---------- drawing ---------- */
 
 /* Dots of one colour next to each other are one rectangle; only the rows and dots being redrawn */
-static void draw(lv_event_t *e)
+static void draw_dots(lv_event_t *e, char dots[N][N])
 {
 	lv_layer_t *layer = lv_event_get_layer(e);
 	const lv_area_t *clip = &layer->_clip_area;
@@ -127,8 +133,8 @@ static void draw(lv_event_t *e)
 	lv_draw_rect_dsc_init(&r);
 	for (int y = 0; y < N; y++) {
 		for (int x = 0, end; x < N; x = end) {
-			char c = s_dots[y][x];
-			for (end = x + 1; end < N && s_dots[y][end] == c; end++) {
+			char c = dots[y][x];
+			for (end = x + 1; end < N && dots[y][end] == c; end++) {
 			}
 			lv_area_t area = {a.x1 + x * d, a.y1 + y * d, a.x1 + end * d - 1, a.y1 + (y + 1) * d - 1};
 			if (c != '.' && c && area.x1 <= clip->x2 && area.x2 >= clip->x1 && area.y1 <= clip->y2 && area.y2 >= clip->y1) {
@@ -137,6 +143,26 @@ static void draw(lv_event_t *e)
 			}
 		}
 	}
+}
+
+static void draw(lv_event_t *e)
+{
+	draw_dots(e, s_dots);
+}
+
+static void draw_small(lv_event_t *e)
+{
+	static char g[N][N]; /* drawing holds the LVGL lock */
+	lv_obj_t *o = lv_event_get_target_obj(e);
+	int lid = 0, look = 0;
+	for (int i = 0; i < MAX_SMALL; i++) {
+		if (s_small[i].o == o) {
+			lid = s_small[i].lid;
+			look = s_small[i].look;
+		}
+	}
+	compose(g, (art_t)(intptr_t)lv_obj_get_user_data(o), lid, look, false);
+	draw_dots(e, g);
 }
 
 /* Show new dots: redraws only the part that changed (a blink is one strip, not the whole face) */
@@ -180,8 +206,64 @@ static bool talking(void)
 	return s_talk_ms && lv_tick_elaps(s_talk_at) < s_talk_ms;
 }
 
+static void small_eyes(int i, int lid, int look)
+{
+	if (s_small[i].lid == lid && s_small[i].look == look) {
+		return;
+	}
+	s_small[i].lid = lid;
+	s_small[i].look = look;
+	lv_area_t a;
+	lv_obj_get_coords(s_small[i].o, &a);
+	int d = lv_area_get_width(&a) / N, y = ART[(intptr_t)lv_obj_get_user_data(s_small[i].o)].eyes_y;
+	a.y2 = a.y1 + (y + 4) * d - 1;
+	a.y1 += y * d;
+	lv_obj_invalidate_area(s_small[i].o, &a);
+}
+
+static void step_small(void)
+{
+	static uint32_t at, wait = 2000;
+	static int who = -1, blink;
+	if (who >= 0 && !s_small[who].o) {
+		who = -1; /* its screen was closed */
+	}
+	if (who >= 0) {
+		static const int8_t LID[BLINK_N] = {1, 2, 2, 1};
+		bool nap = ART[(intptr_t)lv_obj_get_user_data(s_small[who].o)].eyes == EYES_NAP;
+		bool more = blink < (nap ? PEEK_N : BLINK_N);
+		small_eyes(who, !more ? 0 : nap ? 1 : LID[blink], s_small[who].look);
+		blink++;
+		if (!more) {
+			who = -1;
+			at = lv_tick_get();
+			wait = between(700, 3000);
+		}
+		return;
+	}
+	if (lv_tick_elaps(at) < wait) {
+		return;
+	}
+	at = lv_tick_get();
+	int i = between(0, MAX_SMALL);
+	for (int n = 0; n < MAX_SMALL; n++, i = (i + 1) % MAX_SMALL) {
+		if (s_small[i].o && lv_obj_is_visible(s_small[i].o)) {
+			if (between(0, 3) == 0) {
+				small_eyes(i, 0, s_small[i].look ? 0 : between(0, 2) ? 1 : -1);
+			} else {
+				who = i;
+				blink = 0;
+			}
+			return;
+		}
+	}
+}
+
 static void step(lv_timer_t *t)
 {
+	if (!s_frozen) {
+		step_small();
+	}
 	static uint32_t blink_at, blink_wait = 3000, look_at, look_wait = 5000, mouth_at;
 	static int blink = -1, look;
 	static bool mouth;
@@ -241,7 +323,16 @@ static void gone(lv_event_t *e)
 	}
 }
 
-lv_obj_t *face_create(lv_obj_t *parent, int dot)
+static void small_gone(lv_event_t *e)
+{
+	for (int i = 0; i < MAX_SMALL; i++) {
+		if (s_small[i].o == lv_event_get_target_obj(e)) {
+			s_small[i].o = NULL;
+		}
+	}
+}
+
+static lv_obj_t *square(lv_obj_t *parent, int dot)
 {
 	static lv_timer_t *timer;
 	if (!timer) {
@@ -252,6 +343,47 @@ lv_obj_t *face_create(lv_obj_t *parent, int dot)
 	lv_obj_remove_style_all(o);
 	lv_obj_set_size(o, N * dot, N * dot);
 	lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+	return o;
+}
+
+lv_obj_t *face_small(lv_obj_t *parent, int dot, art_t art)
+{
+	lv_obj_t *o = square(parent, dot);
+	passive(o);
+	lv_obj_set_user_data(o, (void *)(intptr_t)art);
+	lv_obj_add_event_cb(o, draw_small, LV_EVENT_DRAW_MAIN, NULL);
+	lv_obj_add_event_cb(o, small_gone, LV_EVENT_DELETE, NULL);
+	for (int i = 0; i < MAX_SMALL; i++) {
+		if (!s_small[i].o) {
+			s_small[i].o = o;
+			s_small[i].lid = s_small[i].look = 0;
+			break;
+		}
+	}
+	return o;
+}
+
+void face_small_set(lv_obj_t *o, art_t art)
+{
+	if (o && lv_obj_get_user_data(o) != (void *)(intptr_t)art) {
+		lv_obj_set_user_data(o, (void *)(intptr_t)art);
+		lv_obj_invalidate(o);
+	}
+}
+
+art_t face_art(const char *name)
+{
+	for (int i = 0; i < ART_COUNT; i++) {
+		if (strcmp(name, ART_NAME[i]) == 0) {
+			return i;
+		}
+	}
+	return ART_WAVE;
+}
+
+lv_obj_t *face_create(lv_obj_t *parent, int dot)
+{
+	lv_obj_t *o = square(parent, dot);
 	lv_obj_add_event_cb(o, draw, LV_EVENT_DRAW_MAIN, NULL);
 	lv_obj_add_event_cb(o, gone, LV_EVENT_DELETE, NULL);
 	for (int i = 0; i < MAX_FACES; i++) {

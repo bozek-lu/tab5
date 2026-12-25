@@ -82,9 +82,11 @@ since a broken push reaches the device (a build that cannot get online rolls bac
   wakes the homepi task (`wait_or_poke()`), also during practice. Never log the words of a reminder: `/log` is open to the LAN
 - Pandora: `face.c` draws the picture from `pandora_art.h` (generated: edit `scripts/pandora_art.py`, then
   `python scripts/pandora_art.py header firmware/main/pandora_art.h`; the letters are the colours in `color_of()`) and animates
-  eyes and mouth over it, redrawing only changed dots. `cat_mood()` in ui.c picks the picture, `cat_saying()` the one for a new
+  eyes and mouth over it, redrawing only changed dots. `cat_mood()` in ui.c picks the picture, homepi the one for a new
   message, `cat_spot()` puts her in a view. `pandora.c`: `SRC_PANDORA` (homepi `:8100`, only for the Tab5's address), her details
   panel, unread count (NVS `pandora/seen`), photos and older pages in a task with its stack in PSRAM (no flash writes there).
+  Smaller pictures that stay (`face_small()`): `DETAIL_ART` beside panel titles, `SETTING[].art`, Bento tiles, messages (homepi names
+  the picture in `art`, `face_art()`), reminder card, practice, camera warning. One of them at a time blinks. The Tab5's web page has one pasted in (`uri`).
   Never log her words, and keep `cover_balance()` on everything shown without a tap: screenshots are open to the LAN
 - Year in review (`detail_year()`, `SRC_YEAR`): homepi sends the sections and rows; the pill shows while `available` is true
 - Screen off (ui.c `screen_off_update()`): on battery the backlight goes off after the time in Settings (default `SCREEN_OFF_SECONDS`) without a touch, never
@@ -115,6 +117,8 @@ since a broken push reaches the device (a build that cannot get online rolls bac
 
 ## Rules
 
+- LVGL stops for good (`while(1)`, then "The screen froze, restarting") when it gets a NULL object: practice.c clears `w` when it
+  closes, so its old root must be deleted first, never left on the screen.
 - Internal RAM is scarce (Wi-Fi/SDIO need it): keep big buffers in PSRAM. It once ran out during a
   screenshot and killed networking; `GET /` shows free internal RAM.
 - The PPA (screen rotation) can hang for good on a block that is not a whole number of 16 x 16 tiles while the camera
