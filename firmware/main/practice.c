@@ -12,7 +12,6 @@
 #include "piano.h"
 #include "tutor.h"
 #include "ui.h"
-#include "face.h"
 #include "ui_kit.h"
 
 #define WHITE_KEYS 36
@@ -547,10 +546,9 @@ static void build_free(int W, int H, int keys_y)
 	int left_w = wide ? (W - 2 * MARGIN - GAP) * 3 / 5 : W - 2 * MARGIN, y = HEADER_H + GAP;
 	lv_obj_t *now = box(w.root, MARGIN, y, left_w, 170, C_PANEL, 14);
 	w.saved = text(now, font_17, C_OK, 24, 18, "");
-	lv_obj_set_pos(face_small(now, 4, ART_PIANO), left_w - 24 - 128, 21);
-	w.notes = text_clip(now, font_44, C_TEXT, 24, 66, left_w - 48 - 144, "");
+	w.notes = text_clip(now, font_44, C_TEXT, 24, 66, left_w - 48, "");
 	w.hint = text(now, font_22, C_MUTED, 24, 54, "");
-	lv_obj_set_width(w.hint, left_w - 48 - 144);
+	lv_obj_set_width(w.hint, left_w - 48);
 	y += 170 + GAP;
 
 	int sw = (left_w - GAP) / 2;
@@ -603,16 +601,15 @@ static void build_song(int W, int H, int keys_y)
 	lv_obj_set_style_pad_hor(w.prompt, 24, 0);
 	lv_obj_set_style_pad_ver(w.prompt, 8, 0);
 
-	w.result = box(w.roll, 0, 0, 440, 352, C_PANEL, 18);
-	lv_obj_align(face_small(w.result, 3, ART_TROPHY), LV_ALIGN_TOP_MID, 0, 20);
+	w.result = box(w.roll, 0, 0, 440, 250, C_PANEL, 18);
 	lv_obj_center(w.result);
-	lv_obj_align(text(w.result, font_22, C_MUTED, 0, 0, "Finished"), LV_ALIGN_TOP_MID, 0, 124);
+	lv_obj_align(text(w.result, font_22, C_MUTED, 0, 0, "Finished"), LV_ALIGN_TOP_MID, 0, 22);
 	w.result_big = text(w.result, font_44, C_OK, 0, 0, "");
-	lv_obj_align(w.result_big, LV_ALIGN_TOP_MID, 0, 160);
+	lv_obj_align(w.result_big, LV_ALIGN_TOP_MID, 0, 58);
 	w.result_text = text(w.result, font_20, C_TEXT, 0, 0, "");
-	lv_obj_align(w.result_text, LV_ALIGN_TOP_MID, 0, 224);
+	lv_obj_align(w.result_text, LV_ALIGN_TOP_MID, 0, 122);
 	lv_obj_t *again = button(w.result, font_17, "Play again", restart_clicked);
-	lv_obj_set_pos(again, 130, 282);
+	lv_obj_set_pos(again, 130, 180);
 	lv_obj_set_size(again, 180, 44);
 	lv_obj_set_ext_click_area(again, 24);
 	lv_obj_add_flag(w.result, LV_OBJ_FLAG_HIDDEN);

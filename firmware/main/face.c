@@ -363,14 +363,6 @@ lv_obj_t *face_small(lv_obj_t *parent, int dot, art_t art)
 	return o;
 }
 
-void face_small_set(lv_obj_t *o, art_t art)
-{
-	if (o && lv_obj_get_user_data(o) != (void *)(intptr_t)art) {
-		lv_obj_set_user_data(o, (void *)(intptr_t)art);
-		lv_obj_invalidate(o);
-	}
-}
-
 art_t face_art(const char *name)
 {
 	for (int i = 0; i < ART_COUNT; i++) {

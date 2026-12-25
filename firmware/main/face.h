@@ -15,10 +15,8 @@
 
 /* A square object of FACE_DOTS * dot pixels; clickable like any lv_obj (add your own event) */
 lv_obj_t *face_create(lv_obj_t *parent, int dot);
-/* A picture of its own that stays: beside a title, on a message. Taps go through it. */
+/* A picture of its own that stays: on a message. Taps go through it. */
 lv_obj_t *face_small(lv_obj_t *parent, int dot, art_t art);
-/* Another picture in its place */
-void face_small_set(lv_obj_t *o, art_t art);
 /* "rain" -> ART_RAIN, as homepi names them; ART_WAVE when unknown */
 art_t face_art(const char *name);
 /* Her picture from now on */

@@ -72,7 +72,6 @@ static volatile int s_view_req = -1; /* from POST /view, applied by tick() */
 static volatile int s_size_req = -1; /* POST /view?size=: 1 Living room, 0 Normal */
 static void view_clicked(lv_event_t *e);
 static void set_view(view_t v);
-static art_t weather_art(void);
 static bool diet_shown(void); /* Settings: diet and meals shown */
 static void rebuild(void);
 
@@ -92,12 +91,12 @@ static int s_lit = -1;        /* what it is when on: by day or at night */
 static struct {
 	lv_obj_t *containers_dot, *containers, *updated, *wifi_dot, *wifi, *pi_dot, *pi, *batt_dot, *batt, *cam_dot, *cam;
 	lv_obj_t *clock, *date;
-	lv_obj_t *weather_cat, *weather_icon, *weather_temp, *weather_sub, *hours;
+	lv_obj_t *weather_icon, *weather_temp, *weather_sub, *hours;
 	lv_obj_t *uptime, *cpu_bar, *cpu, *mem_bar, *mem, *temp_bar, *temp, *disk, *power;
 	lv_obj_t *budget_title, *fin_updated, *month_out, *spend_bar, *spend_pct, *top_month, *last_month, *balance;
 	lv_obj_t *song_count, *song_title[TILE_SONGS], *song_meta[TILE_SONGS];
 	lv_obj_t *lotto_when, *lotto_prize, *lotto_euro, *lotto_last;
-	lv_obj_t *claude, *pandora, *receipts, *devices, *alerts, *alerts_dot, *talk, *talk_dot, *meals, *meals_dot, *year;
+	lv_obj_t *claude, *receipts, *devices, *alerts, *alerts_dot, *talk, *talk_dot, *meals, *meals_dot, *year;
 	lv_obj_t *cat_box, *says, *says_when, *outside; /* Pandora: her box (NULL in Words), words, time and mood */
 	bool says_grow;                                 /* a bigger font for short words */
 	bool landscape;
@@ -563,8 +562,6 @@ static void build_clock(lv_obj_t *p, int x, int y, int w, int h)
 	ui.clock = text(t, narrow ? font_clock_s : font_clock, C_TEXT, narrow ? 18 : 14, narrow ? 14 : -4, "--:--");
 	ui.date = text(t, font_22, C_MUTED, 22, 150, "waiting for the time…");
 	int wy = h - 124;
-	ui.weather_cat = face_small(t, 2, weather_art());
-	lv_obj_set_pos(ui.weather_cat, w - 80, wy - 12);
 	ui.weather_icon = text(t, font_symbols, C_ACCENT, 20, wy, "");
 	ui.weather_temp = text(t, font_34, C_ACCENT, 92, wy, "–");
 	ui.weather_sub = text_clip(t, font_15, C_MUTED, 22, wy + 52, w - 44, "");
@@ -586,7 +583,6 @@ static void build_pi(lv_obj_t *p, int x, int y, int w, int h)
 		*vals[i] = text_right(t, font_17, C_TEXT, 20, ry, "–");
 	}
 	int by = h - 44;
-	lv_obj_set_pos(face_small(t, 2, ART_RASPBERRY), w - 80, h - 64 - 6);
 	text(t, font_15, C_MUTED, 20, by + 2, "Free");
 	ui.disk = text(t, font_17, C_TEXT, 64, by, "–");
 	text(t, font_15, C_MUTED, w / 2 + 10, by + 2, "Power");
@@ -607,7 +603,6 @@ static void build_budget(lv_obj_t *p, int x, int y, int w, int h)
 	lv_obj_set_flag(ui.fin_updated, LV_OBJ_FLAG_HIDDEN, w < 310); /* no room next to "BUDGET · DECEMBER" */
 	text(t, font_17, C_MUTED, 20, 54, "Spent this month");
 	ui.month_out = text(t, font_44, C_TEXT, 20, 76, "–");
-	lv_obj_set_pos(face_small(t, 2, ART_MONEY), w - 84, 62);
 	ui.spend_bar = bar(t, 20, 138, w - 40);
 	ui.spend_pct = text_clip(t, font_15, C_MUTED, 20, 152, w - 40, "");
 	ui.top_month = text_clip(t, font_15, C_MUTED, 20, 176, w - 40, "");
@@ -636,10 +631,6 @@ static void build_piano(lv_obj_t *p, int x, int y, int w, int h)
 		ui.song_title[i] = text_clip(b, font_17, C_TEXT, 14, 7, w - 68, "");
 		ui.song_meta[i] = text_clip(b, font_14, C_MUTED, 14, 31, w - 68, "");
 	}
-	int top = 52 + TILE_SONGS * 64 - 8, room = h - 76 - top;
-	if (room >= 64) {
-		lv_obj_set_pos(face_small(t, 2, ART_PIANO), (w - 64) / 2, top + (room - 64) / 2);
-	}
 	/* the one filled button on the dashboard */
 	lv_obj_t *go = button(t, font_20, "Practice", practice_clicked);
 	lv_obj_set_pos(go, 20, h - 76);
@@ -654,8 +645,7 @@ static void build_lotto(lv_obj_t *p, int x, int y, int w, int h)
 {
 	lv_obj_t *t = tile(p, x, y, w, h, DET_LOTTO);
 	tile_title(t, "LOTTO");
-	lv_obj_set_pos(face_small(t, 2, ART_LOTTO), w - 84, 18);
-	ui.lotto_prize = text_clip(t, font_34, C_ACCENT, 20, 50, w - 112, "–");
+	ui.lotto_prize = text_clip(t, font_34, C_ACCENT, 20, 50, w - 40, "–");
 	ui.lotto_when = text_clip(t, font_17, C_TEXT, 20, 98, w - 40, "");
 	ui.lotto_euro = text_clip(t, font_15, C_MUTED, 20, h - 74, w - 40, "");
 	ui.lotto_last = text_clip(t, font_15, C_MUTED, 20, h - 48, w - 40, "");
@@ -671,15 +661,14 @@ static lv_obj_t *tile_line(lv_obj_t *t, int x, int y, int w, int h, detail_t det
 	return text_clip(b, font_17, C_TEXT, 14, (h - lv_font_get_line_height(font_17)) / 2, w - 28, "…");
 }
 
-/* Devices, Pandora and receipts: one line each, each with its own details */
+/* Devices and receipts: one line each, each with its own details */
 static void build_home(lv_obj_t *p, int x, int y, int w, int h)
 {
 	lv_obj_t *t = tile(p, x, y, w, h, DET_DEVICES);
 	tile_title(t, "HOME");
-	int lh = (h - 52 - 16 - 2 * 8) / 3;
+	int lh = (h - 52 - 16 - 8) / 2;
 	ui.devices = tile_line(t, 20, 52, w - 40, lh, DET_DEVICES);
-	ui.pandora = tile_line(t, 20, 52 + (lh + 8), w - 40, lh, DET_PANDORA);
-	ui.receipts = tile_line(t, 20, 52 + 2 * (lh + 8), w - 40, lh, DET_RECEIPTS);
+	ui.receipts = tile_line(t, 20, 52 + lh + 8, w - 40, lh, DET_RECEIPTS);
 }
 
 static lv_obj_t *build_pills(lv_obj_t *p, int x, int y, int w)
@@ -829,7 +818,6 @@ static void cam_warning_build(void)
 	lv_obj_add_flag(s_cam_warn, LV_OBJ_FLAG_CLICKABLE);
 	lv_obj_remove_flag(s_cam_warn, LV_OBJ_FLAG_SCROLLABLE);
 
-	face_small(s_cam_warn, 5, ART_CAMERA);
 	lv_obj_t *l = lv_label_create(s_cam_warn);
 	lv_obj_set_style_text_font(l, font_44, 0);
 	lv_obj_set_style_text_color(l, lv_color_white(), 0);
@@ -1032,7 +1020,7 @@ static void detail_pi(void)
 	char buf[160];
 	static const kv_t pi[] = {{"temp", "Temperature"},       {"power", "Power"},
 	                          {"uptime", "Uptime"},          {"disk_free", "Free disk space"},
-	                          {"containers", "Containers"},  {"bot", "Pandora bot"},
+	                          {"containers", "Containers"},  {"bot", "Telegram bot"},
 	                          {"last_morning", "Last morning message"}, {"updated", "Status written"}};
 	d_table(s, pi, sizeof pi / sizeof pi[0]);
 	const cJSON *stopped = cJSON_GetObjectItem(s, "stopped");
@@ -1100,11 +1088,11 @@ static void detail_claude(void)
 		{"claude_week_left", "Weekly left"},
 		{"claude_week_reset", "Weekly resets"},
 		{"claude_week_pace", "Weekly pace"},
-		{"claude_calls_today", "Pandora calls today"},
-		{"claude_tokens_today", "Pandora tokens today"},
-		{"claude_cost_today", "Pandora cost today"},
-		{"claude_calls_week", "Pandora calls this week"},
-		{"claude_cost_month", "Pandora cost this month"},
+		{"claude_calls_today", "Bot calls today"},
+		{"claude_tokens_today", "Bot tokens today"},
+		{"claude_cost_today", "Bot cost today"},
+		{"claude_calls_week", "Bot calls this week"},
+		{"claude_cost_month", "Bot cost this month"},
 		{"claude_mac_today", "Mac today"},
 		{"claude_mac_30d", "Mac last 30 days"},
 		{"claude_mac_updated", "Mac usage updated"},
@@ -1314,7 +1302,7 @@ static void detail_diet(void)
 			d_kv(buf, val);
 		}
 	}
-	snprintf(buf, sizeof buf, "Catering until %s. Mark meals as eaten in Telegram (Pandora).", jstr(d, "end"));
+	snprintf(buf, sizeof buf, "Catering until %s. Mark meals as eaten in Telegram.", jstr(d, "end"));
 	d_text(buf, C_MUTED);
 }
 
@@ -1357,7 +1345,7 @@ static void detail_alerts(void)
 		snprintf(line, sizeof line, "%s  %s", jstr(it, "when"), jstr(it, "text"));
 		d_text(line, strcmp(lv, "bad") == 0 ? C_BAD : strcmp(lv, "warn") == 0 ? C_WARN : C_TEXT);
 	}
-	d_text("Pandora also sends these on Telegram. Kept for 24 hours.", C_MUTED);
+	d_text("Also sent on Telegram. Kept for 24 hours.", C_MUTED);
 }
 
 /* Lock / unlock the camera. Only a finger on the Tab5 changes it (remote /tap presses are ignored). */
@@ -1856,24 +1844,23 @@ static const opt_t OPT_DIET[] = {{"Show", 1}, {"Hide", 0}};
 static const opt_t OPT_SIZE[] = {{"Normal", 0}, {"Living room", 1}};
 static const struct {
 	const char *label;
-	art_t art;
 	const opt_t *opt;
 	int n;
 } SETTING[SET_N] = {
 #define OPTS(a) a, sizeof a / sizeof a[0]
-	[SET_VIEW] = {"View", ART_TABLET, OPTS(OPT_VIEW)},
-	[SET_SIZE] = {"Text size", ART_BOOK, OPTS(OPT_SIZE)},
-	[SET_THEME] = {"Colours", ART_PAINT, OPTS(OPT_THEME)},
-	[SET_DIET] = {"Diet and meals", ART_CHEF, OPTS(OPT_DIET)},
-	[SET_ROT] = {"Screen turns", ART_STRETCH, OPTS(OPT_ROT)},
-	[SET_DAY] = {"Brightness by day", ART_SUN, OPTS(OPT_DAY)},
-	[SET_NIGHT] = {"Brightness at night", ART_NIGHT, OPTS(OPT_NIGHT)},
-	[SET_FROM] = {"Night from", ART_SLEEP, OPTS(OPT_FROM)},
-	[SET_TO] = {"Night until", ART_CLOCK, OPTS(OPT_TO)},
-	[SET_OFF] = {"Screen off on battery", ART_LOAF, OPTS(OPT_OFF)},
-	[SET_CHARGE] = {"Battery charging", ART_BATTERY, OPTS(OPT_CHARGE)},
-	[SET_TALK] = {"Talk", ART_TALK, OPTS(OPT_TALK)},
-	[SET_PANDORA] = {"Pandora", ART_WAVE, OPTS(OPT_PANDORA)},
+	[SET_VIEW] = {"View", OPTS(OPT_VIEW)},
+	[SET_SIZE] = {"Text size", OPTS(OPT_SIZE)},
+	[SET_THEME] = {"Colours", OPTS(OPT_THEME)},
+	[SET_DIET] = {"Diet and meals", OPTS(OPT_DIET)},
+	[SET_ROT] = {"Screen turns", OPTS(OPT_ROT)},
+	[SET_DAY] = {"Brightness by day", OPTS(OPT_DAY)},
+	[SET_NIGHT] = {"Brightness at night", OPTS(OPT_NIGHT)},
+	[SET_FROM] = {"Night from", OPTS(OPT_FROM)},
+	[SET_TO] = {"Night until", OPTS(OPT_TO)},
+	[SET_OFF] = {"Screen off on battery", OPTS(OPT_OFF)},
+	[SET_CHARGE] = {"Battery charging", OPTS(OPT_CHARGE)},
+	[SET_TALK] = {"Talk", OPTS(OPT_TALK)},
+	[SET_PANDORA] = {"Pandora", OPTS(OPT_PANDORA)},
 #undef OPTS
 };
 
@@ -1963,16 +1950,13 @@ static void detail_settings(void)
 		lv_obj_set_size(r, lv_pct(100), LV_SIZE_CONTENT);
 		lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW_WRAP);
 		lv_obj_set_flex_align(r, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-		lv_obj_set_style_pad_ver(r, 4, 0);
+		lv_obj_set_style_pad_ver(r, 8, 0);
 		lv_obj_set_style_pad_row(r, 8, 0);
 		lv_obj_set_style_border_color(r, C_LINE, 0);
 		lv_obj_set_style_border_width(r, 1, 0);
 		lv_obj_set_style_border_side(r, LV_BORDER_SIDE_BOTTOM, 0);
 		passive(r);
-		lv_obj_t *name = row(r, 16);
-		lv_obj_set_flex_align(name, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-		face_small(name, 2, SETTING[id].art);
-		text(name, font_17, C_TEXT, 0, 0, SETTING[id].label);
+		text(r, font_17, C_TEXT, 0, 0, SETTING[id].label);
 		lv_obj_t *seg = row(r, 6);
 		int cur = setting_value(id);
 		for (int i = 0; i < SETTING[id].n; i++) {
@@ -2336,20 +2320,6 @@ static const char *const DETAIL_TITLE[] = {
 	[DET_TALK] = "Talk", [DET_YEAR] = "Year in review", [DET_GUEST] = "Guest Wi-Fi",
 };
 
-/* Pandora beside each title */
-static const uint8_t DETAIL_ART[] = {
-	[DET_DEVICE] = ART_TABLET, [DET_SOURCES] = ART_BOX,     [DET_WEATHER] = ART_CLOUD,     [DET_PI] = ART_RASPBERRY,
-	[DET_CLAUDE] = ART_ROBOT,  [DET_BUDGET] = ART_MONEY,    [DET_PIANO] = ART_PIANO,       [DET_PANDORA] = ART_LOVE,
-	[DET_LOTTO] = ART_LOTTO,   [DET_RECEIPTS] = ART_RECEIPT, [DET_DEVICES] = ART_DETECTIVE, [DET_DIET] = ART_CHEF,
-	[DET_CAMERA] = ART_CAMERA, [DET_ALERTS] = ART_ALARM,    [DET_SETTINGS] = ART_GEAR,     [DET_TALK] = ART_TALK,
-	[DET_YEAR] = ART_CALENDAR, [DET_GUEST] = ART_WIFI,
-};
-
-static art_t detail_art(detail_t d)
-{
-	return d == DET_WEATHER ? weather_art() : d == DET_CAMERA && camera_blocked() ? ART_LOCK : DETAIL_ART[d];
-}
-
 static void open_detail(detail_t d)
 {
 	close_detail(NULL);
@@ -2376,8 +2346,7 @@ static void open_detail(detail_t d)
 	lv_obj_set_style_border_width(panel, 1, 0);
 	lv_obj_remove_flag(panel, LV_OBJ_FLAG_SCROLLABLE); /* clickable: taps inside do not close it */
 
-	lv_obj_set_pos(face_small(panel, 2, detail_art(d)), 28, 10);
-	text(panel, font_26, C_TEXT, 108, 26, DETAIL_TITLE[d]);
+	text(panel, font_26, C_TEXT, 28, 22, DETAIL_TITLE[d]);
 	lv_obj_t *x = lv_obj_create(panel);
 	lv_obj_remove_style_all(x);
 	lv_obj_set_size(x, 64, 64);
@@ -2558,15 +2527,6 @@ static void uptime_text(const cJSON *s, char *buf, size_t size)
 	snprintf(buf, size, "up %s", jstr(s, "uptime"));
 	char *comma = strchr(buf, ',');
 	if (comma && (comma = strchr(comma + 1, ','))) *comma = '\0';
-}
-
-static void pandora_text(const cJSON *s, char *buf, size_t size)
-{
-	int sent = (int)jnum(s, "sent_today", 0), rem = (int)jnum(s, "reminders", 0);
-	snprintf(buf, size, "Pandora · %d sent today", sent);
-	if (rem > 0) {
-		snprintf(buf + strlen(buf), size - strlen(buf), " · %d reminder%s", rem, rem == 1 ? "" : "s");
-	}
 }
 
 /* What is wrong with the Pi, if anything: stopped containers, power, heat */
@@ -2977,7 +2937,6 @@ static void refresh_bento_big(void)
 	const cJSON *s = doc(SRC_STATUS);
 	if (s) {
 		lv_label_set_text(ui.weather_icon, weather_symbol(jstr(s, "weather_sky")));
-		face_small_set(ui.weather_cat, weather_art());
 		weather_text(s, buf, sizeof buf, sub, sizeof sub, NULL, 0);
 		set(ui.weather_temp, buf);
 		set(ui.weather_sub, sub);
@@ -3007,7 +2966,7 @@ static void refresh_bento_big(void)
 static struct {
 	lv_obj_t *pi[4], *pi_cap, *pi_graph, *t5[4], *t5_cap, *t5_graph, /* cap: the line above a graph saying what it shows */
 	     *clock, *date, *sky, *rain;
-	lv_obj_t *next_head, *next[TERM_ROWS], *home[7];
+	lv_obj_t *next_head, *next[TERM_ROWS], *home[6];
 	detail_t next_det[TERM_ROWS];
 	int rows, cols, home_cols, pi_cols, t5_cols, minute;
 	uint32_t t5_at;
@@ -3318,13 +3277,8 @@ static void term_fill(void)
 	snprintf(buf, sizeof buf, "#%s of last month#", hx(C_MUTED));
 	set_if_changed(s_term.home[2], buf);
 	if (s) {
-		int sent = (int)jnum(s, "sent_today", 0);
-		const char *bot = jstr(s, "bot");
-		bool ok = !*bot || strcasecmp(bot, "OK") == 0 || strcmp(bot, "active") == 0 || strstr(bot, "run");
-		snprintf(buf, sizeof buf, "pandora #%s %s# · %d sent", hx(ok ? C_OK : C_WARN), *bot ? bot : "ok", sent);
-		set_if_changed(s_term.home[3], buf);
 		snprintf(buf, sizeof buf, "claude  %s / %s", jstr(s, "claude_5h_left"), jstr(s, "claude_week_left"));
-		set_if_changed(s_term.home[6], buf);
+		set_if_changed(s_term.home[5], buf);
 	}
 	term_fill_devices();
 	term_fill_last_tx();
@@ -3381,7 +3335,7 @@ static void term_fill_devices(void)
 			snprintf(buf + strlen(buf), sizeof buf - strlen(buf), "%s#", tail);
 		}
 	}
-	set_if_changed(s_term.home[4], buf);
+	set_if_changed(s_term.home[3], buf);
 }
 
 /* "last Shop -45 zł · Mon": the newest bank transaction, after the morning bank sync */
@@ -3392,7 +3346,7 @@ static void term_fill_last_tx(void)
 	const char *payee = f ? jstr(f, "last_tx_payee") : "";
 	if (!*payee) {
 		snprintf(buf, sizeof buf, "last #%s --#", hx(C_MUTED));
-		set_if_changed(s_term.home[5], buf);
+		set_if_changed(s_term.home[4], buf);
 		return;
 	}
 	const char *amount = jstr(f, "last_tx_amount"), *date = jstr(f, "last_tx_date");
@@ -3418,7 +3372,7 @@ static void term_fill_last_tx(void)
 	cat_cut(buf, sizeof buf, payee, room > 4 ? room : 4);
 	snprintf(buf + strlen(buf), sizeof buf - strlen(buf), " #%s %s#", hx(in ? C_OK : C_ACCENT), amount);
 	if (show_when) snprintf(buf + strlen(buf), sizeof buf - strlen(buf), " #%s · %s#", hx(C_MUTED), when);
-	set_if_changed(s_term.home[5], buf);
+	set_if_changed(s_term.home[4], buf);
 }
 
 /* From tick(): the clock and "IN 12 MIN" each minute, the Tab5's numbers every 10 s */
@@ -3576,8 +3530,8 @@ static void build_term(lv_obj_t *c, int cw, int ch)
 
 	b = term_box(c, hx0, hy, hw, hh, "home", DET_BUDGET);
 	s_term.home_cols = term_cols(hw);
-	static const detail_t HOME_DET[7] = {DET_BUDGET, DET_BUDGET, DET_BUDGET, DET_PANDORA, DET_DEVICES, DET_BUDGET, DET_CLAUDE};
-	for (int i = 0; i < 7; i++) {
+	static const detail_t HOME_DET[6] = {DET_BUDGET, DET_BUDGET, DET_BUDGET, DET_DEVICES, DET_BUDGET, DET_CLAUDE};
+	for (int i = 0; i < 6; i++) {
 		s_term.home[i] = term_line(b, font_mono_20, HOME_DET[i]);
 	}
 
@@ -3743,21 +3697,6 @@ static void words_write(void)
 			snprintf(a, sizeof a, "%s devices", jstr(dv, "count"));
 			words_add(a, C_ACCENT, DET_DEVICES);
 			words_add(" are online.", C_TEXT, DET_NONE);
-		}
-		words_add(" ", C_TEXT, DET_NONE);
-		int sent = (int)jnum(s, "sent_today", 0), rem = (int)jnum(s, "reminders", 0);
-		if (sent > 0 || rem > 0) {
-			words_add("Pandora sent ", C_TEXT, DET_NONE);
-			snprintf(a, sizeof a, "%d message%s", sent, sent == 1 ? "" : "s");
-			words_add(a, C_ACCENT, DET_PANDORA);
-			if (rem > 0) {
-				words_add(" today and has ", C_TEXT, DET_NONE);
-				snprintf(a, sizeof a, "%d reminder%s", rem, rem == 1 ? "" : "s");
-				words_add(a, C_ACCENT, DET_PANDORA);
-				words_add(" waiting.", C_TEXT, DET_NONE);
-			} else {
-				words_add(" today.", C_TEXT, DET_NONE);
-			}
 		}
 	}
 }
@@ -4045,7 +3984,6 @@ static void refresh_bento(void)
 	const cJSON *s = doc(SRC_STATUS);
 	if (s) {
 		lv_label_set_text(ui.weather_icon, weather_symbol(jstr(s, "weather_sky")));
-		face_small_set(ui.weather_cat, weather_art());
 		weather_text(s, buf, sizeof buf, sub, sizeof sub, NULL, 0);
 		set(ui.weather_temp, buf);
 		set(ui.weather_sub, sub);
@@ -4059,8 +3997,6 @@ static void refresh_bento(void)
 		set(ui.disk, jstr(s, "disk_free"));
 		set(ui.power, jstr(s, "power"));
 		lv_obj_set_style_text_color(ui.power, strcmp(jstr(s, "power"), "OK") == 0 ? C_OK : C_BAD, 0);
-		pandora_text(s, buf, sizeof buf);
-		set(ui.pandora, buf);
 	}
 
 	const cJSON *q = doc(SRC_QUICK);
@@ -4289,24 +4225,6 @@ bool ui_reminder_shown(void)
 
 /* What she is up to, from what is going on at home, the weather and the time of day. Every 10 minutes she may change her
  * mind. */
-/* What homepi's words for the sky look like (weather.py) */
-static art_t weather_art(void)
-{
-	static const struct {
-		const char *word;
-		art_t art;
-	} SKY[] = {{"nieg", ART_SNOW}, {"nie\u017c", ART_SNOW}, {"deszcz", ART_RAIN}, {"ulew", ART_RAIN}, {"awk", ART_RAIN},
-	           {"burz", ART_RAIN}, {"pochmur", ART_CLOUD}, {"zachmurz", ART_CLOUD}, {"mg", ART_CLOUD}, {"zmien", ART_CLOUD}, {"brak", ART_CLOUD}};
-	const char *sky = jstr(doc(SRC_STATUS), "weather_sky");
-	for (int i = 0; i < sizeof SKY / sizeof SKY[0]; i++) {
-		if (strstr(sky, SKY[i].word)) {
-			return SKY[i].art;
-		}
-	}
-	struct tm tm;
-	return *sky && !(time_ok(&tm) && (tm.tm_hour < 7 || tm.tm_hour >= 20)) ? ART_SUN : ART_NIGHT;
-}
-
 static art_t cat_mood(const char **why)
 {
 	static bool played;
@@ -4372,7 +4290,6 @@ static art_t cat_mood(const char **why)
 #undef IDEA
 }
 
-/* A picture that goes with what she has just said, while it stands out */
 static const cJSON *cat_messages(void)
 {
 	return doc(SRC_PANDORA);
