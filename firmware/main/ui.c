@@ -718,10 +718,11 @@ static lv_obj_t *build_pills(lv_obj_t *p, int x, int y, int w)
 	/* December and January, when homepi has the year in review open */
 	ui.year = pill(r, 46, NULL, DET_YEAR);
 	lv_obj_add_flag(lv_obj_get_parent(ui.year), LV_OBJ_FLAG_HIDDEN);
-	/* the next meal; the whole menu is in its details */
+	/* the next meal, only while catering is planned; the whole menu is in its details */
 	if (diet_shown()) {
 		ui.meals = pill(r, 46, &ui.meals_dot, DET_DIET);
 		lv_label_set_text(ui.meals, "Meals");
+		lv_obj_add_flag(lv_obj_get_parent(ui.meals), LV_OBJ_FLAG_HIDDEN);
 	}
 	ui.talk = pill(r, 46, &ui.talk_dot, DET_TALK);
 	lv_label_set_text(ui.talk, "Talk");
@@ -2574,6 +2575,19 @@ static const cJSON *next_meal(const cJSON **day_out)
 	return NULL;
 }
 
+/* Is there a catering day in diet.json (today or later)? */
+static bool catering_planned(void)
+{
+	const cJSON *day;
+	cJSON_ArrayForEach(day, cJSON_GetObjectItem(doc(SRC_DIET), "days"))
+	{
+		if (cJSON_IsTrue(cJSON_GetObjectItem(day, "catering"))) {
+			return true;
+		}
+	}
+	return false;
+}
+
 /* ======================= what comes next ======================= */
 /* Meals, weather, rain, sunrise and sunset, draws, soonest first: the Term view's "next" box */
 
@@ -3958,13 +3972,14 @@ static void refresh_shared(void)
 		lv_obj_add_flag(lv_obj_get_parent(ui.alerts), LV_OBJ_FLAG_HIDDEN);
 	}
 
-	/* Meals pill: the next meal; the menu is in its details */
+	/* Meals pill: the next meal; the menu is in its details. Gone when there is no menu or the catering is over */
 	const cJSON *day = NULL, *next = next_meal(&day);
-	if (!ui.meals) {
-		/* hidden in Settings */
-	} else if (!doc(SRC_DIET)) {
-		set(ui.meals, "Meals · no menu");
-		set_dot(ui.meals_dot, C_MUTED);
+	bool planned = catering_planned();
+	if (ui.meals) {
+		lv_obj_set_flag(lv_obj_get_parent(ui.meals), LV_OBJ_FLAG_HIDDEN, !planned);
+	}
+	if (!ui.meals || !planned) {
+		/* hidden in Settings, or nothing to show */
 	} else if (!next) {
 		set(ui.meals, "Meals · all eaten");
 		set_dot(ui.meals_dot, C_OK);
