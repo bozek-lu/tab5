@@ -33,9 +33,9 @@ since a broken push reaches the device (a build that cannot get online rolls bac
 - `wifi.c`: station mode through the ESP32-C6 (`esp_wifi_remote` + `esp_hosted` 1.4.x over SDIO);
   functions are `tab5_wifi_*` because esp_hosted already exports `wifi_start`
 - `homepi.c`: fetches every source into whole cJSON documents (`homepi_docs_t`), strips emoji
-- `ui.c`: three dashboard views over the same data, switched by pills at the bottom, in Settings or `POST /view`:
+- `ui.c`: four dashboard views over the same data, switched by pills at the bottom, in Settings or `POST /view`:
   Bento (tiles), Term (btop-style boxes in IBM Plex Mono with recolour codes: pi, tab5, clock, next, home; bar
-  graphs from `stats.c`) and Words (sentences in one span group, coloured parts open details). The header and the
+  graphs from `stats.c`) and Words (sentences in one span group, coloured parts open details) and Pandora (her picture large, clock, her words). The header and the
   bottom pills take each view's look (`pill()` and `build_header()` follow `s_view`; Term docks a tmux-style bar on
   the bottom edge). Details panels open with a hero (`detail_hero()`: big figure, meters, graph). Settings (gear /
   "homepi" in the header, NVS key `ui/set`, touch only; new fields go at the end of `s_set`, older blobs load as a
@@ -80,6 +80,12 @@ since a broken push reaches the device (a build that cannot get online rolls bac
   A reminder is known by id and time: answers stay in NVS (`remind/answers`) because homepi's file lists it until homepi has read the event
   (`reminder_done "<id>"`, `reminder_snooze "<id> <minutes>"`). The list from the SD card counts only while homepi is offline. `POST /refresh`
   wakes the homepi task (`wait_or_poke()`), also during practice. Never log the words of a reminder: `/log` is open to the LAN
+- Pandora: `face.c` draws the picture from `pandora_art.h` (generated: edit `scripts/pandora_art.py`, then
+  `python scripts/pandora_art.py header firmware/main/pandora_art.h`; the letters are the colours in `color_of()`) and animates
+  eyes and mouth over it, redrawing only changed dots. `cat_mood()` in ui.c picks the picture, `cat_saying()` the one for a new
+  message, `cat_spot()` puts her in a view. `pandora.c`: `SRC_PANDORA` (homepi `:8100`, only for the Tab5's address), her details
+  panel, unread count (NVS `pandora/seen`), photos and older pages in a task with its stack in PSRAM (no flash writes there).
+  Never log her words, and keep `cover_balance()` on everything shown without a tap: screenshots are open to the LAN
 - Year in review (`detail_year()`, `SRC_YEAR`): homepi sends the sections and rows; the pill shows while `available` is true
 - Screen off (ui.c `screen_off_update()`): on battery the backlight goes off after the time in Settings (default `SCREEN_OFF_SECONDS`) without a touch, never
   while the camera is watched (the red warning must be seen), during talk or practice. The tap that wakes it presses nothing

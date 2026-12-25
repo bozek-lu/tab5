@@ -757,7 +757,7 @@ static esp_err_t view_post(httpd_req_t *req)
 	query_int(req, "name", -1, raw, sizeof raw);
 	query_int(req, "size", -1, size, sizeof size);
 	if ((!*raw && !*size) || (*raw && !ui_set_view(raw)) || (*size && !ui_set_size(size))) {
-		httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "name=bento|term|words, size=normal|big");
+		httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "name=bento|term|words|pandora, size=normal|big");
 		return ESP_FAIL;
 	}
 	return send_text(req, "ok\n");
@@ -834,7 +834,7 @@ static esp_err_t talk_post(httpd_req_t *req)
 	return send_text(req, "ok\n");
 }
 
-/* POST /refresh: homepi changed its reminders. No key and no content: all it does is read homepi's file. */
+/* POST /refresh: homepi changed its reminders or Pandora sent something. No key and no content: all it does is read those. */
 static esp_err_t refresh_post(httpd_req_t *req)
 {
 	homepi_poke();

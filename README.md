@@ -7,6 +7,9 @@ ESP32-C6 for Wi-Fi) that turns it into the always-on screen of **homepi**, the R
 - **At a glance**: clock and weather (with an Open-Meteo forecast), Pi health, today's catering meals,
   budget, piano songs, and pills for Pandora, Lotto, receipts, the LAN and Claude. Every tile and pill
   opens a details panel; the page scrolls to the full diet menu for today and the next day.
+- **Pandora**: the Telegram bot's black cat in pixel art, in every view, with the last thing she said. Her picture follows
+  what is going on: umbrella in the rain, siren when something stopped, piano after practice, asleep at night. She blinks and
+  looks around. Tap her for everything she sent, photos included. A few times a day she says something only here.
 - **Turns with the device**: landscape or portrait, from the BMI270 motion sensor.
 - **Flip to silence**: put it face down and the screen goes off and nobody can talk to it; pick it up to undo both.
 - **Reminders**: what you tell Pandora to remind you of covers the screen at its time and chimes, with Done, 10 min and
@@ -120,6 +123,10 @@ flowchart LR
 The Pi side lives in `bozek-lu/raspberry-projects`. Host, refresh interval, time zone and night
 brightness are in `firmware/main/config.h`.
 
+Pandora's messages come from `:8100/messages.json` on homepi, which answers only the Tab5: they include receipts and the
+balance. Her panels show the balance as `***` until a message is opened. Her pictures are drawn by `scripts/pandora_art.py`,
+which also makes the bot's stickers.
+
 ## Wi-Fi
 
 Copy `firmware/main/secrets.example.h` to `firmware/main/secrets.h` (git-ignored) and fill in
@@ -180,7 +187,7 @@ changes. It runs a small web server on port 80 (LAN only):
 | `POST /sd/format` | format an unreadable SD card as FAT32 on the next boot (`X-Token`) |
 | `POST /scroll?y=` | scroll the dashboard to a position; `?dy=` scrolls by that much (the open details panel, else the dashboard) |
 | `POST /rotate?deg=` | `0`, `90`, `180`, `270` or `auto` |
-| `POST /view?name=` | dashboard view: `bento`, `term` or `words`; `size=big` or `size=normal` switches the Living room text size (the same as the switch on the screen) |
+| `POST /view?name=` | dashboard view: `bento`, `term`, `words` or `pandora`; `size=big` or `size=normal` switches the Living room text size (the same as the switch on the screen) |
 | `GET /sd/...` | files on the microSD card (FAT32; exFAT is not supported); a folder lists `name<TAB>size` |
 | `GET /camera.jpg` | one 1600×1200 photo from the front camera (`?q=` quality, default 92; 403 while locked) |
 | `GET /camera.mjpg` | live camera, MJPEG at about 5–6 fps (`?q=` quality); one viewer at a time |

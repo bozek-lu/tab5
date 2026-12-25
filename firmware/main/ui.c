@@ -24,9 +24,11 @@
 #include "power.h"
 #include "talk.h"
 #include "camera.h"
+#include "face.h"
 #include "fonts.h"
 #include "offline.h"
 #include "orient.h"
+#include "pandora.h"
 #include "practice.h"
 #include "reminder.h"
 #include "ui_kit.h"
@@ -62,9 +64,9 @@ typedef enum {
 	DET_GUEST,
 } detail_t;
 
-/* Three dashboards over the same data, switched with the pills at the bottom, in Settings or with POST /view */
-typedef enum { VIEW_BENTO, VIEW_TERM, VIEW_WORDS, VIEW_COUNT } view_t;
-static const char *const VIEW_NAME[VIEW_COUNT] = {"Bento", "Term", "Words"};
+/* Four dashboards over the same data, switched with the pills at the bottom, in Settings or with POST /view */
+typedef enum { VIEW_BENTO, VIEW_TERM, VIEW_WORDS, VIEW_PANDORA, VIEW_COUNT } view_t;
+static const char *const VIEW_NAME[VIEW_COUNT] = {"Bento", "Term", "Words", "Pandora"};
 static view_t s_view = VIEW_BENTO;
 static volatile int s_view_req = -1; /* from POST /view, applied by tick() */
 static volatile int s_size_req = -1; /* POST /view?size=: 1 Living room, 0 Normal */
@@ -95,6 +97,8 @@ static struct {
 	lv_obj_t *song_count, *song_title[TILE_SONGS], *song_meta[TILE_SONGS];
 	lv_obj_t *lotto_when, *lotto_prize, *lotto_euro, *lotto_last;
 	lv_obj_t *claude, *pandora, *receipts, *devices, *alerts, *alerts_dot, *talk, *talk_dot, *meals, *meals_dot, *year;
+	lv_obj_t *cat_box, *says, *says_when, *outside; /* Pandora: her box (NULL in Words), words, time and mood */
+	bool says_grow;                                 /* a bigger font for short words */
 	bool landscape;
 } ui;
 
@@ -464,7 +468,8 @@ static void day_title(const cJSON *day, char *out, size_t size)
 
 /* ======================= tiles ======================= */
 
-/* Portrait header is too narrow for everything: no title or "updated", shorter pill texts */
+/* Portrait header is too narrow for everything: no title or "updated", shorter pill texts, "13/13" only when something
+ * stopped */
 static bool s_compact_header;
 
 static void build_header(int W)
@@ -521,11 +526,40 @@ static void build_header(int W)
 	}
 }
 
+/* Pandora with the last thing she said, in every view: her face `dot` pixels per dot; beside: the words next to it, else
+ * under it. says_fill() writes, cat_tick() moves her. */
+static void cat_spot(lv_obj_t *p, int x, int y, int w, int h, int dot, bool beside, const lv_font_t *font, const lv_font_t *small)
+{
+	int fs = FACE_DOTS * dot, tx = x + fs + 20, tw = w - fs - 20;
+	lv_obj_t *f = face_create(p, dot);
+	lv_obj_set_pos(f, x, y + (beside ? (h - fs) / 2 : 0));
+	passive(f); /* a tap goes to the box */
+	ui.says_when = text(p, small, C_MUTED, tx, y, "");
+	lv_obj_set_width(ui.says_when, tw);
+	int sh = lv_font_get_line_height(small), top = beside ? sh + 6 : fs + 12;
+	lv_obj_set_style_max_height(ui.says_when, beside ? sh : fs / sh * sh, 0);
+	lv_label_set_long_mode(ui.says_when, LV_LABEL_LONG_MODE_DOTS);
+	ui.says = text(p, font, C_TEXT, beside ? tx : x, y + top, "");
+	lv_obj_set_width(ui.says, beside ? tw : w);
+	int lh = lv_font_get_line_height(font); /* whole lines only */
+	lv_obj_set_style_max_height(ui.says, LV_MAX((h - top) / lh, 1) * lh, 0);
+	lv_label_set_long_mode(ui.says, LV_LABEL_LONG_MODE_DOTS);
+	ui.says_grow = false;
+}
+
+static void build_cat(lv_obj_t *p, int x, int y, int w, int h)
+{
+	lv_obj_t *t = ui.cat_box = tile(p, x, y, w, h, DET_PANDORA);
+	tile_title(t, "PANDORA");
+	cat_spot(t, 20, 50, w - 40, h - 50 - 14, 4, false, font_20, font_15);
+}
+
 /* Clock, date and the weather in short: tap for the forecast (the Tab5's own details are on the header pills) */
 static void build_clock(lv_obj_t *p, int x, int y, int w, int h)
 {
 	lv_obj_t *t = tile(p, x, y, w, h, DET_WEATHER);
-	ui.clock = text(t, font_clock, C_TEXT, 14, -4, "--:--");
+	bool narrow = w < 350 && ui.landscape;
+	ui.clock = text(t, narrow ? font_clock_s : font_clock, C_TEXT, narrow ? 18 : 14, narrow ? 14 : -4, "--:--");
 	ui.date = text(t, font_22, C_MUTED, 22, 150, "waiting for the time…");
 	int wy = h - 124;
 	ui.weather_icon = text(t, font_symbols, C_ACCENT, 20, wy, "");
@@ -566,6 +600,7 @@ static void build_budget(lv_obj_t *p, int x, int y, int w, int h)
 	lv_obj_t *t = tile(p, x, y, w, h, DET_BUDGET);
 	ui.budget_title = tile_title(t, "BUDGET");
 	ui.fin_updated = text_right(t, font_14, C_MUTED, 20, 22, "");
+	lv_obj_set_flag(ui.fin_updated, LV_OBJ_FLAG_HIDDEN, w < 310); /* no room next to "BUDGET · DECEMBER" */
 	text(t, font_17, C_MUTED, 20, 54, "Spent this month");
 	ui.month_out = text(t, font_44, C_TEXT, 20, 76, "–");
 	ui.spend_bar = bar(t, 20, 138, w - 40);
@@ -648,7 +683,7 @@ static lv_obj_t *build_pills(lv_obj_t *p, int x, int y, int w)
 	if (term) { /* a tmux status bar along the bottom edge: full width, accent rule on top */
 		lv_obj_set_width(r, w + 2 * MARGIN);
 		lv_obj_set_height(r, LV_SIZE_CONTENT);
-		lv_obj_align(r, LV_ALIGN_BOTTOM_LEFT, -MARGIN, 0);
+		lv_obj_align(r, LV_ALIGN_BOTTOM_LEFT, 0, 0);
 		lv_obj_set_style_pad_hor(r, MARGIN - 8, 0);
 		lv_obj_set_style_pad_ver(r, 8, 0);
 		lv_obj_set_style_bg_color(r, C_PANEL, 0);
@@ -661,7 +696,7 @@ static lv_obj_t *build_pills(lv_obj_t *p, int x, int y, int w)
 	}
 	/* the view switch first, so it is always on the first line; kept together */
 	lv_obj_t *sw = row(r, term ? 2 : 6);
-	static const char *const TERM_NAME[VIEW_COUNT] = {"0:bento", "1:term", "2:words"};
+	static const char *const TERM_NAME[VIEW_COUNT] = {"0:bento", "1:term", "2:words", "3:cat"};
 	for (int v = 0; v < VIEW_COUNT; v++) {
 		lv_obj_t *l = pill(sw, 46, NULL, DET_NONE);
 		lv_obj_t *p = lv_obj_get_parent(l);
@@ -1152,8 +1187,14 @@ static void detail_piano(void)
 	}
 }
 
+static art_t cat_mood(const char **why);
+
 static void detail_pandora(void)
 {
+	const char *why;
+	cat_mood(&why);
+	pandora_panel(s_body, why);
+	d_heading("Numbers");
 	static const kv_t t[] = {
 		{"bot", "Bot"},
 		{"sent_today", "Sent today"},
@@ -1739,8 +1780,9 @@ static struct {
 	uint8_t diet;                                               /* 0: no meals anywhere (added later: */
 	uint8_t big;                                                /* 1: Living room text size */
 	uint8_t charge;                                             /* charge limit in %, 100: to full */
+	uint8_t hush;                                               /* 1: Pandora's new messages do not stand out */
 } s_set = {SETTINGS_VERSION, VIEW_BENTO, THEME_GRAPHITE, BRIGHTNESS_DAY, /* older blobs are a prefix) */
-           BRIGHTNESS_NIGHT, NIGHT_FROM_HOUR, NIGHT_TO_HOUR, SCREEN_OFF_SECONDS / 60, -1, 1, 0, CHARGE_LIMIT};
+           BRIGHTNESS_NIGHT, NIGHT_FROM_HOUR, NIGHT_TO_HOUR, SCREEN_OFF_SECONDS / 60, -1, 1, 0, CHARGE_LIMIT, 0};
 
 static void settings_load(void)
 {
@@ -1787,8 +1829,8 @@ typedef struct {
 	int value;
 } opt_t;
 
-enum { SET_VIEW, SET_SIZE, SET_THEME, SET_DIET, SET_ROT, SET_DAY, SET_NIGHT, SET_FROM, SET_TO, SET_OFF, SET_CHARGE, SET_TALK, SET_N };
-static const opt_t OPT_VIEW[] = {{"Bento", VIEW_BENTO}, {"Term", VIEW_TERM}, {"Words", VIEW_WORDS}};
+enum { SET_VIEW, SET_SIZE, SET_THEME, SET_DIET, SET_ROT, SET_DAY, SET_NIGHT, SET_FROM, SET_TO, SET_OFF, SET_CHARGE, SET_TALK, SET_PANDORA, SET_N };
+static const opt_t OPT_VIEW[] = {{"Bento", VIEW_BENTO}, {"Term", VIEW_TERM}, {"Words", VIEW_WORDS}, {"Pandora", VIEW_PANDORA}};
 static const opt_t OPT_THEME[] = {{"Graphite", THEME_GRAPHITE}, {"Midnight", THEME_MIDNIGHT}, {"Paper", THEME_PAPER}};
 static const opt_t OPT_ROT[] = {{"With the Tab5", -1}, {"Stay as now", 1}};
 static const opt_t OPT_DAY[] = {{"50%", 50}, {"65%", 65}, {"80%", 80}, {"100%", 100}};
@@ -1798,6 +1840,7 @@ static const opt_t OPT_TO[] = {{"6:00", 6}, {"7:00", 7}, {"8:00", 8}};
 static const opt_t OPT_OFF[] = {{"2 min", 2}, {"10 min", 10}, {"30 min", 30}, {"Never", 0}};
 static const opt_t OPT_CHARGE[] = {{"Keep at 75-80%", 80}, {"To full", 100}};
 static const opt_t OPT_TALK[] = {{"On", 0}, {"Do not disturb", 1}};
+static const opt_t OPT_PANDORA[] = {{"Speaks up", 0}, {"Stays quiet", 1}};
 static const opt_t OPT_DIET[] = {{"Show", 1}, {"Hide", 0}};
 static const opt_t OPT_SIZE[] = {{"Normal", 0}, {"Living room", 1}};
 static const struct {
@@ -1818,6 +1861,7 @@ static const struct {
 	[SET_OFF] = {"Screen off on battery", OPTS(OPT_OFF)},
 	[SET_CHARGE] = {"Battery charging", OPTS(OPT_CHARGE)},
 	[SET_TALK] = {"Talk", OPTS(OPT_TALK)},
+	[SET_PANDORA] = {"Pandora", OPTS(OPT_PANDORA)},
 #undef OPTS
 };
 
@@ -1836,6 +1880,7 @@ static int setting_value(int id)
 	case SET_OFF: return s_set.off_min;
 	case SET_CHARGE: return s_set.charge;
 	case SET_TALK: return talk_info().off ? 1 : 0;
+	case SET_PANDORA: return s_set.hush;
 	default: return -2;
 	}
 }
@@ -1876,6 +1921,7 @@ static void setting_async(void *arg)
 		battery_set_limit(value);
 		break;
 	case SET_TALK: talk_set_off(value); break;
+	case SET_PANDORA: s_set.hush = value; break;
 	}
 	settings_save();
 	ESP_LOGI(TAG, "setting: %s = %s", SETTING[id].label, SETTING[id].opt[(intptr_t)arg % 16].label);
@@ -2230,14 +2276,6 @@ static void detail_hero(detail_t d)
 		english_day(when, c, sizeof c);
 		snprintf(b, sizeof b, "next Lotto %s%s%s · Eurojackpot %s", c, *plus ? " · " : "", plus, jstr(l, "next_euro"));
 		d_hero(prize, "", b, C_ACCENT);
-		break;
-	}
-	case DET_PANDORA: {
-		if (!s) return;
-		snprintf(a, sizeof a, "%d", (int)jnum(s, "sent_today", 0));
-		snprintf(b, sizeof b, "bot %s · %d this week · %d reminder%s set", *jstr(s, "bot") ? jstr(s, "bot") : "ok",
-		         (int)jnum(s, "sent_week", 0), (int)jnum(s, "reminders", 0), (int)jnum(s, "reminders", 0) == 1 ? "" : "s");
-		d_hero(a, "messages sent today", b, C_ACCENT);
 		break;
 	}
 	case DET_DEVICES: {
@@ -2791,6 +2829,12 @@ static void big_clock(lv_obj_t *p, int x, int y, int w, int h)
 	ui.hours = text_clip(t, font_20, C_MUTED, 24, wy + 146, w - 48, "");
 }
 
+static void big_cat(lv_obj_t *p, int x, int y, int w, int h, int dot)
+{
+	lv_obj_t *t = ui.cat_box = tile(p, x, y, w, h, DET_PANDORA);
+	cat_spot(t, 18, 12, w - 36, h - 24, dot, true, font_26, font_15);
+}
+
 static void big_budget(lv_obj_t *p, int x, int y, int w, int h)
 {
 	lv_obj_t *t = tile(p, x, y, w, h, DET_BUDGET);
@@ -2875,20 +2919,24 @@ static void build_bento_big(lv_obj_t *c, int cw, int ch)
 {
 	memset(&s_big, 0, sizeof s_big);
 	int x0 = MARGIN, y0 = 18, y;
-	if (ui.landscape) { /* | clock | budget / next | */
+	if (ui.landscape) { /* | clock / Pandora | budget / next | */
 		int avail = ch - y0 - GAP - 46 - 18;
 		int lw = (cw - GAP) * 60 / 100, rw = cw - GAP - lw, rh = (avail - GAP) * 45 / 100;
-		big_clock(c, x0, y0, lw, avail);
+		int cat = 128;
+		big_clock(c, x0, y0, lw, avail - cat - GAP);
+		big_cat(c, x0, y0 + avail - cat, lw, cat, 3);
 		big_budget(c, x0 + lw + GAP, y0, rw, rh);
 		big_next(c, x0 + lw + GAP, y0 + rh + GAP, rw, avail - rh - GAP);
 		y = y0 + avail + GAP;
-	} else { /* clock / budget / next, full width */
-		big_clock(c, x0, y0, cw, 500);
-		y = y0 + 500 + GAP;
-		big_budget(c, x0, y, cw, 250);
-		y += 250 + GAP;
-		big_next(c, x0, y, cw, 330);
-		y += 330 + GAP;
+	} else { /* clock / Pandora / budget / next, full width */
+		big_clock(c, x0, y0, cw, 420);
+		y = y0 + 420 + GAP;
+		big_cat(c, x0, y, cw, 170, 4);
+		y += 170 + GAP;
+		big_budget(c, x0, y, cw, 220);
+		y += 220 + GAP;
+		big_next(c, x0, y, cw, 256);
+		y += 256 + GAP;
 	}
 	build_pills(c, x0, y, cw);
 }
@@ -3018,6 +3066,12 @@ static lv_obj_t *term_box(lv_obj_t *c, int x, int y, int w, int h, const char *t
 }
 
 /* Characters of the Term text font (mono 20, or 32 in the Living room size) that fit in a box of width w */
+static void term_cat(lv_obj_t *c, int x, int y, int w, int h, int dot, bool beside)
+{
+	ui.cat_box = lv_obj_get_parent(term_box(c, x, y, w, h, "pandora", DET_PANDORA));
+	cat_spot(ui.cat_box, 16, 18, w - 36, h - 34, dot, beside, font_mono_20, font_mono_20);
+}
+
 static int term_cols(int w)
 {
 	int cw = lv_font_get_glyph_width(s_set.big ? font_mono_32 : font_mono_20, 'M', 0);
@@ -3235,7 +3289,7 @@ static void term_fill(void)
 	if (s) {
 		int sent = (int)jnum(s, "sent_today", 0);
 		const char *bot = jstr(s, "bot");
-		bool ok = !*bot || strcasecmp(bot, "OK") == 0 || strstr(bot, "run");
+		bool ok = !*bot || strcasecmp(bot, "OK") == 0 || strcmp(bot, "active") == 0 || strstr(bot, "run");
 		snprintf(buf, sizeof buf, "pandora #%s %s# · %d sent", hx(ok ? C_OK : C_WARN), *bot ? bot : "ok", sent);
 		set_if_changed(s_term.home[3], buf);
 		snprintf(buf, sizeof buf, "claude  %s / %s", jstr(s, "claude_5h_left"), jstr(s, "claude_week_left"));
@@ -3361,17 +3415,19 @@ static void build_term_big(lv_obj_t *c, int cw, int ch)
 	const int G = 18, x0 = MARGIN, y0 = 20;
 	int pills = ui.landscape ? 40 + 16 : 3 * 40 + 2 * 6 + 16;
 	int avail = ch - y0 - pills - G;
-	int cx, cy, cwid, chh, sx, sy, sw, sh, nx, ny, nw, nh;
-	if (ui.landscape) { /* | clock | status / next (full width) | */
+	int cx, cy, cwid, chh, sx, sy, sw, sh, nx, ny, nw, nh, kx, ky, kw, kh; /* k: Pandora */
+	if (ui.landscape) { /* | clock | status / next | pandora | */
 		int r1 = avail * 58 / 100, l = (cw - G) * 55 / 100;
 		cx = x0, cy = y0, cwid = l, chh = r1;
 		sx = x0 + l + G, sy = y0, sw = cw - l - G, sh = r1;
-		nx = x0, ny = y0 + r1 + G, nw = cw, nh = avail - r1 - G;
-	} else { /* clock / status / next */
-		int r1 = 330, r2 = 250;
+		nx = x0, ny = y0 + r1 + G, nw = l, nh = avail - r1 - G;
+		kx = sx, ky = ny, kw = sw, kh = nh;
+	} else { /* clock / status / pandora / next */
+		int r1 = 330, r2 = 250, r3 = 176;
 		cx = x0, cy = y0, cwid = cw, chh = r1;
 		sx = x0, sy = y0 + r1 + G, sw = cw, sh = r2;
-		nx = x0, ny = sy + r2 + G, nw = cw, nh = avail - r1 - r2 - 2 * G;
+		kx = x0, ky = sy + r2 + G, kw = cw, kh = r3;
+		nx = x0, ny = ky + r3 + G, nw = cw, nh = avail - r1 - r2 - r3 - 3 * G;
 	}
 	lv_obj_t *b = term_box(c, cx, cy, cwid, chh, "clock", DET_WEATHER);
 	s_term.clock = term_line(b, font_mono_112, DET_NONE);
@@ -3388,6 +3444,8 @@ static void build_term_big(lv_obj_t *c, int cw, int ch)
 	s_term.t5[1] = term_line(b, font_mono_32, DET_DEVICE);
 	s_term.home[0] = term_line(b, font_mono_32, DET_BUDGET);
 	s_term.home[1] = term_line(b, font_mono_32, DET_BUDGET);
+
+	term_cat(c, kx, ky, kw, kh, 4, true);
 
 	b = term_box(c, nx, ny, nw, nh, "next", DET_NONE);
 	s_term.cols = term_cols(nw);
@@ -3419,23 +3477,25 @@ static void build_term(lv_obj_t *c, int cw, int ch)
 	lv_obj_set_style_pad_bottom(s_content, 0, 0); /* the status bar sits on the bottom edge */
 	int pills = ui.landscape ? 40 + 16 : 3 * 40 + 2 * 6 + 16; /* the bar: 1 line, or up to 3 in portrait */
 	int avail = ch - y0 - pills - G; /* the boxes' height, from y0 to a gap above the bar */
-	int px, py, pw, ph, tx, ty, tw, th, cx, cy, cwid, chh, nx, ny, nw, nh, hx0, hy, hw, hh;
-	if (ui.landscape) { /* | pi | tab5 | clock /  | next (2 wide) | home | */
+	int px, py, pw, ph, tx, ty, tw, th, cx, cy, cwid, chh, nx, ny, nw, nh, hx0, hy, hw, hh, kx, ky, kw, kh; /* k: Pandora */
+	if (ui.landscape) { /* | pi | tab5 | clock /  | next | pandora | home | */
 		int w = cw - 2 * G, c1 = w * 115 / 295, c2 = w * 100 / 295, c3 = w - c1 - c2;
 		int r1 = (avail - G) * 45 / 100, r2 = avail - G - r1;
 		px = x0, py = y0, pw = c1, ph = r1;
 		tx = x0 + c1 + G, ty = y0, tw = c2, th = r1;
 		cx = tx + c2 + G, cy = y0, cwid = c3, chh = r1;
-		nx = x0, ny = y0 + r1 + G, nw = c1 + G + c2, nh = r2;
+		nx = x0, ny = y0 + r1 + G, nw = 580, nh = r2; /* 580: just wide enough for the detail column */
+		kx = x0 + nw + G, ky = ny, kw = c1 + c2 - nw, kh = r2;
 		hx0 = cx, hy = ny, hw = c3, hh = r2;
-	} else { /* clock | home / pi | tab5 / next */
+	} else { /* clock | home / pi | tab5 / pandora / next */
 		int w = cw - G, l = w * 45 / 100, r = w - l;
 		int r1 = avail * 24 / 100, r2 = avail * 26 / 100, r3 = avail - r1 - r2 - 2 * G;
 		cx = x0, cy = y0, cwid = l, chh = r1;
 		hx0 = x0 + l + G, hy = y0, hw = r, hh = r1;
 		px = x0, py = y0 + r1 + G, pw = w / 2, ph = r2;
 		tx = x0 + w / 2 + G, ty = py, tw = w - w / 2, th = r2;
-		nx = x0, ny = py + r2 + G, nw = cw, nh = r3;
+		kx = x0, ky = py + r2 + G, kw = cw, kh = 190;
+		nx = x0, ny = ky + kh + G, nw = cw, nh = r3 - kh - G;
 	}
 
 	lv_obj_t *b = term_box(c, px, py, pw, ph, "pi", DET_PI);
@@ -3467,6 +3527,8 @@ static void build_term(lv_obj_t *c, int cw, int ch)
 	lv_obj_set_style_text_color(s_term.date, C_MUTED, 0);
 	s_term.sky = term_line(b, font_mono_20, DET_NONE);
 	s_term.rain = term_line(b, font_mono_20, DET_NONE);
+
+	term_cat(c, kx, ky, kw, kh, 4, !ui.landscape);
 
 	b = term_box(c, nx, ny, nw, nh, "next", DET_NONE);
 	s_term.cols = term_cols(nw);
@@ -3718,10 +3780,66 @@ static void build_words(lv_obj_t *c, int cw, int ch)
 	memset(&s_words, 0, sizeof s_words);
 	int inset = ui.landscape ? 56 : 40, y0 = 18;
 	s_words.w = cw + 2 * MARGIN - 2 * inset;
-	s_words.h = ch - y0 - (GAP + (ui.landscape ? 46 : 3 * 46 + 2 * 12) + 18); /* links wrap in portrait */
+	const int cat = 138; /* Pandora under the text */
+	s_words.h = ch - y0 - (GAP + (ui.landscape ? 46 : 3 * 46 + 2 * 12) + 18) - cat - GAP; /* links wrap in portrait */
 	s_words.box = box(c, inset, y0, s_words.w, s_words.h, C_BG, 0);
-	build_pills(c, MARGIN, y0 + s_words.h + GAP, cw);
+	lv_obj_t *k = tile(c, inset - 12, y0 + s_words.h + GAP, s_words.w + 24, cat, DET_PANDORA);
+	lv_obj_set_style_bg_color(k, C_BG, 0);
+	lv_obj_set_style_border_width(k, 0, 0);
+	cat_spot(k, 12, 5, s_words.w, cat - 10, 4, true, s_set.big ? font_34 : font_26, font_15);
+	build_pills(c, MARGIN, y0 + s_words.h + GAP + cat + GAP, cw);
 	words_fill();
+}
+
+/* ======================= Pandora view ======================= */
+/* Her face large, the clock, the weather and the last thing she said. A tap on her is a stroke, on the words opens
+ * her messages. */
+
+static void cat_stroked(lv_event_t *e)
+{
+	static int strokes;
+	bool enough = ++strokes % 5 == 0; /* she is a cat */
+	face_moment(enough ? ART_GRUMPY : ART_LOVE, enough ? 2500 : 3500);
+}
+
+static void build_pandora(lv_obj_t *c, int cw, int ch)
+{
+	int y0 = 18, pills = ui.landscape ? 2 * 46 + 12 : 3 * 46 + 2 * 12, avail = ch - y0 - GAP - pills - 18;
+	int dot = ui.landscape ? LV_MIN(avail, 480) / FACE_DOTS : 13, fs = dot * FACE_DOTS; /* the face */
+	lv_obj_t *f = face_create(c, dot);
+	lv_obj_add_event_cb(f, cat_stroked, LV_EVENT_CLICKED, NULL);
+	int x, y, w;
+	if (ui.landscape) { /* face | clock, weather, words */
+		lv_obj_set_pos(f, MARGIN + 10, y0 + (avail - fs) / 2);
+		x = MARGIN + 10 + fs + 50, y = y0, w = cw + MARGIN - x;
+	} else { /* one under the other */
+		lv_obj_set_pos(f, MARGIN + (cw - fs) / 2, y0);
+		x = MARGIN, y = y0 + fs + GAP, w = cw;
+	}
+	ui.clock = text(c, font_clock, C_TEXT, x, y - 14, "--:--");
+	ui.date = text(c, font_22, C_MUTED, x + 4, y + 140, "waiting for the time…");
+	ui.outside = text_clip(c, font_22, C_MUTED, x + 4, y + 172, w - 4, "");
+	int top = y + 218, h = y0 + avail - top;
+	lv_obj_t *t = ui.cat_box = tile(c, x, top, w, h, DET_PANDORA);
+	lv_obj_set_style_radius(t, 24, 0);
+	ui.says = text(t, font_34, C_TEXT, 26, 22, "");
+	lv_obj_set_width(ui.says, w - 52);
+	lv_obj_set_style_max_height(ui.says, h - 70, 0);
+	lv_label_set_long_mode(ui.says, LV_LABEL_LONG_MODE_DOTS);
+	ui.says_when = text(t, font_15, C_MUTED, 0, 0, "");
+	lv_obj_align(ui.says_when, LV_ALIGN_BOTTOM_LEFT, 26, -16);
+	ui.says_grow = true;
+	build_pills(c, MARGIN, y0 + avail + GAP, cw);
+}
+
+static void refresh_pandora(void)
+{
+	static char temp[64], sub[160];
+	const cJSON *s = doc(SRC_STATUS);
+	if (s) {
+		weather_text(s, temp, sizeof temp, sub, sizeof sub, NULL, 0);
+		lv_label_set_text_fmt(ui.outside, "%s · %s", temp, sub);
+	}
 }
 
 static void build_bento(lv_obj_t *c, int cw);
@@ -3761,6 +3879,7 @@ static void build(void)
 	switch (s_view) {
 	case VIEW_TERM: build_term(c, cw, ch); break;
 	case VIEW_WORDS: build_words(c, cw, ch); break;
+	case VIEW_PANDORA: build_pandora(c, cw, ch); break;
 	default:
 		if (s_set.big) build_bento_big(c, cw, ch);
 		else build_bento(c, cw);
@@ -3771,22 +3890,25 @@ static void build(void)
 
 static void build_bento(lv_obj_t *c, int cw)
 {
-	/* Bento: a tall row (clock, budget, piano), a short row (Pi, home, Lotto), then the pills. Landscape fits
+	/* Bento: a tall row (clock, Pandora, budget, piano), a short row (Pi, home, Lotto), then the pills. Landscape fits
 	 * without scrolling; portrait stacks the same tiles two to a row. */
 	int x0 = MARGIN, y0 = 18, tall = 320, low = 210, y;
 	if (ui.landscape) {
 		int wide = (cw - 2 * GAP) * 13 / 33, col = (cw - 2 * GAP - wide) / 2;
 		int x1 = x0 + wide + GAP, x2 = x1 + col + GAP;
-		build_clock(c, x0, y0, wide, tall);
-		build_budget(c, x1, y0, col, tall);
-		build_piano(c, x2, y0, col, tall);
+		int a = 340, b = 292, d = (cw - 3 * GAP - a - b) / 2; /* a: the widest time in font_clock_s */
+		build_clock(c, x0, y0, a, tall);
+		build_cat(c, x0 + a + GAP, y0, b, tall);
+		build_budget(c, x0 + a + b + 2 * GAP, y0, d, tall);
+		build_piano(c, x0 + a + b + d + 3 * GAP, y0, d, tall);
 		y = y0 + tall + GAP;
 		build_pi(c, x0, y, wide, low);
 		build_home(c, x1, y, col, low);
 		build_lotto(c, x2, y, col, low);
 	} else {
 		int col = (cw - GAP) / 2, x1 = x0 + col + GAP;
-		build_clock(c, x0, y0, cw, tall);
+		build_clock(c, x0, y0, col, tall);
+		build_cat(c, x1, y0, col, tall);
 		y = y0 + tall + GAP;
 		build_budget(c, x0, y, col, tall);
 		build_piano(c, x1, y, col, tall);
@@ -3816,7 +3938,12 @@ static void refresh_shared(void)
 			}
 		}
 		set(ui.containers, buf);
-		set_dot(ui.containers_dot, cJSON_GetArraySize(cJSON_GetObjectItem(s, "stopped")) > 0 ? C_BAD : C_OK);
+		bool stopped = cJSON_GetArraySize(cJSON_GetObjectItem(s, "stopped")) > 0;
+		set_dot(ui.containers_dot, stopped ? C_BAD : C_OK);
+		if (s_compact_header && s_view != VIEW_TERM) { /* no room for both: this one only when something stopped */
+			lv_obj_set_flag(lv_obj_get_parent(ui.containers), LV_OBJ_FLAG_HIDDEN, !stopped);
+			lv_obj_set_flag(lv_obj_get_parent(ui.wifi), LV_OBJ_FLAG_HIDDEN, stopped);
+		}
 		snprintf(buf, sizeof buf, "updated %s", jstr(s, "updated"));
 		set(ui.updated, buf);
 		snprintf(buf, sizeof buf, "Claude · session %s · week %s", jstr(s, "claude_5h_left"),
@@ -3985,6 +4112,7 @@ static void refresh_tiles(void)
 	switch (s_view) {
 	case VIEW_TERM: lv_async_call(term_fill_async, NULL); break; /* callers include ui_init on the small main stack */
 	case VIEW_WORDS: words_fill(); break;
+	case VIEW_PANDORA: refresh_pandora(); break;
 	default:
 		if (s_set.big) refresh_bento_big();
 		else refresh_bento();
@@ -4011,6 +4139,9 @@ static void apply_rotation(int deg)
 {
 	static const lv_display_rotation_t rot[] = {LV_DISPLAY_ROTATION_0, LV_DISPLAY_ROTATION_90,
 	                                            LV_DISPLAY_ROTATION_180, LV_DISPLAY_ROTATION_270};
+	if (s_rot != deg) { /* not at the start */
+		face_moment(ART_GRUMPY, 3000);
+	}
 	s_rot = deg;
 	lv_display_set_rotation(s_disp, rot[deg / 90]);
 	rebuild();
@@ -4124,10 +4255,159 @@ bool ui_reminder_shown(void)
 	return s_reminder_shown;
 }
 
+/* What she is up to, from what is going on at home, the weather and the time of day. Every 10 minutes she may change her
+ * mind. */
+static art_t cat_mood(const char **why)
+{
+	static bool played;
+	static uint32_t played_at;
+	if (practice_active()) {
+		played = true;
+		played_at = lv_tick_get();
+	} else if (played && lv_tick_elaps(played_at) > 30 * 60000) {
+		played = false;
+	}
+	const cJSON *s = doc(SRC_STATUS), *al = cJSON_GetObjectItem(doc(SRC_ALERTS), "items"), *it;
+	time_t now = time(NULL);
+	if (pi_state() == PI_OFFLINE) {
+		return *why = "homepi does not answer!", ART_ALARM;
+	}
+	if (cJSON_GetArraySize(cJSON_GetObjectItem(s, "stopped")) > 0) {
+		return *why = "Something stopped on homepi!", ART_ALARM;
+	}
+	cJSON_ArrayForEach(it, al)
+	{
+		if (strcmp(jstr(it, "level"), "bad") == 0 && now - (time_t)jnum(it, "time", 0) < 3600) {
+			return *why = "There is an alert!", ART_ALARM;
+		}
+	}
+	if (played) {
+		return *why = "Humming what you played", ART_PIANO;
+	}
+	struct tm tm;
+	if (!time_ok(&tm)) {
+		return *why = "Awake", ART_SIT;
+	}
+	if (is_night(tm.tm_hour)) {
+		return *why = "Asleep", ART_SLEEP;
+	}
+	typedef struct {
+		art_t art;
+		const char *why;
+	} idea_t;
+	static const idea_t MORNING[] = {{ART_HUNGRY, "The bowl is empty"}, {ART_STRETCH, "Stretching"}, {ART_GRUMPY, "It is too early"},
+	                                 {ART_WAVE, "Good morning"}},
+	                    DAY[] = {{ART_LOAF, "Being a loaf"}, {ART_SLEEP, "Napping"}, {ART_BOX, "Found a box"}, {ART_SIT, "Watching you"},
+	                             {ART_COMPUTER, "Helping homepi"}, {ART_STRETCH, "Stretching"}},
+	                    EVENING[] = {{ART_SIT, "Watching you"}, {ART_BOX, "In the mood to play"}, {ART_LOAF, "Being a loaf"},
+	                                 {ART_HUNGRY, "Time for supper"}, {ART_WAVE, "Glad you are home"}},
+	                    LATE[] = {{ART_NIGHT, "Looking at the moon"}, {ART_LOAF, "Getting sleepy"}};
+	uint32_t dice = (uint32_t)(now / 600) * 2654435761u >> 16;
+	bool feast = (tm.tm_mon == 11 && ((tm.tm_mday >= 24 && tm.tm_mday <= 26) || tm.tm_mday == 31)) ||
+	             (tm.tm_mon == 0 && tm.tm_mday == 1); /* Christmas, New Year */
+	if (feast && dice % 3 == 0) {
+		return *why = "Celebrating", ART_PARTY;
+	}
+	const cJSON *fc = doc(SRC_FORECAST), *h = cJSON_GetObjectItem(fc, "hourly");
+	int i0 = forecast_now_index(fc);
+	if (i0 >= 0 && dice % 2 == 0 && fmax(arr_num(h, "precipitation", i0), arr_num(h, "precipitation", i0 + 1)) >= 0.2) {
+		return *why = "It is raining", ART_RAIN;
+	}
+	if (tm.tm_wday >= 1 && tm.tm_wday <= 5 && tm.tm_hour >= 9 && tm.tm_hour < 17 && !feast && dice % 5 < 2) {
+		return *why = "Working from home", ART_CODE;
+	}
+	int until = (s_set.from - tm.tm_hour + 24) % 24; /* hours until the night */
+#define IDEA(list) (*why = list[dice / 6 % (sizeof list / sizeof *list)].why, list[dice / 6 % (sizeof list / sizeof *list)].art)
+	return tm.tm_hour < 10 ? IDEA(MORNING) : tm.tm_hour < 17 ? IDEA(DAY) : until <= 2 ? IDEA(LATE) : IDEA(EVENING);
+#undef IDEA
+}
+
+/* A picture that goes with what she has just said, while it stands out */
+static art_t cat_saying(const char *w)
+{
+	return strstr(w, "Saldo") || strstr(w, " zł") ? ART_MONEY
+	       : strstr(w, "deszcz") || strstr(w, "Deszcz") || strstr(w, "parasol") ? ART_RAIN
+	       : strstr(w, "pian") || strstr(w, "Pian") ? ART_PIANO
+	       : strstr(w, "zaktualizowan") ? ART_CODE
+	       : strstr(w, "misk") || strstr(w, "Misk") ? ART_HUNGRY : ART_WAVE;
+}
+
+static const cJSON *cat_messages(void)
+{
+	return doc(SRC_PANDORA);
+}
+
+/* The view's words, time and mood */
+static void says_fill(const char *mood)
+{
+	static char words[330], line[160];
+	char when[48];
+	if (!ui.says) {
+		return;
+	}
+	if (!pandora_latest(words, sizeof words, when, sizeof when)) {
+		strcpy(words, "Mrrr.");
+		when[0] = '\0';
+	}
+	if (strcmp((const char *)lv_obj_get_user_data(ui.says) ?: "", words) != 0) { /* the label's own text ends in dots when cut */
+		static char shown[sizeof words];
+		strcpy(shown, words);
+		lv_obj_set_user_data(ui.says, shown);
+		if (ui.says_grow) {
+			lv_obj_set_style_text_font(ui.says, strlen(words) <= 130 ? font_34 : strlen(words) <= 230 ? font_26 : font_22, 0);
+		}
+		lv_label_set_text(ui.says, words);
+	}
+	int n = pandora_unread();
+	line[0] = '\0';
+	if (*when) snprintf(line, sizeof line, "%s · ", when);
+	if (n > 0) snprintf(line + strlen(line), sizeof line - strlen(line), "%d new · ", n);
+	strlcat(line, mood, sizeof line);
+	set_if_changed(ui.says_when, line);
+}
+
+static void cat_tick(void)
+{
+	const char *why;
+	struct tm tm;
+	art_t art = cat_mood(&why);
+	bool is_alarmed = art == ART_ALARM;
+	face_set(art);
+	face_freeze(s_dark);
+	bool night = time_ok(&tm) && is_night(tm.tm_hour);
+	bool covered = s_dark || night || practice_active() || reminder_card() || (camera_live() && !camera_blocked()) ||
+	               (s_detail != DET_NONE && s_detail != DET_PANDORA);
+	bool spoke;
+	if (pandora_update(!covered && !s_set.hush, &spoke)) {
+		/* her open panel gets the new message too, unless someone is reading further down */
+		if (s_detail == DET_PANDORA && s_body && lv_obj_get_scroll_y(s_body) < 20 && pandora_panel_plain()) {
+			open_detail(DET_PANDORA);
+		}
+	}
+	says_fill(why);
+
+	/* what she has just said stands out for a while */
+	static uint32_t lit_at;
+	static bool lit;
+	if (spoke) {
+		lit = true;
+		if (!is_alarmed) face_moment(cat_saying(ui.says ? lv_obj_get_user_data(ui.says) ?: "" : ""), 25000);
+		lit_at = lv_tick_get();
+	} else if (lit && lv_tick_elaps(lit_at) > 25000) {
+		lit = false;
+	}
+	if (ui.cat_box) {
+		lv_obj_set_style_border_color(ui.cat_box, lit ? C_ACCENT : C_LINE, 0);
+	} else if (ui.says) {
+		lv_obj_set_style_text_color(ui.says, lit ? C_ACCENT : C_TEXT, 0);
+	}
+}
+
 static void tick(lv_timer_t *t)
 {
 	reminders_tick(); /* before the light: a new one switches it on */
 	screen_off_update();
+	cat_tick();
 	if (s_detail == DET_GUEST && lv_display_get_inactive_time(s_disp) > GUEST_CLOSE_MS) {
 		close_detail(NULL);
 	}
@@ -4364,6 +4644,7 @@ void ui_init(lv_display_t *disp, homepi_docs_t *docs)
 	stats_start();
 	settings_load();
 	battery_set_limit(s_set.charge);
+	pandora_init(cat_messages);
 	theme_apply(s_set.theme);
 	s_view = (view_t)s_set.view;
 	if (s_set.rot >= 0) { /* "Stay as now" in Settings */

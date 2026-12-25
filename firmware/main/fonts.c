@@ -10,7 +10,7 @@ extern const uint8_t mono_start[] asm("_binary_IBMPlexMono_Regular_ttf_start");
 extern const uint8_t mono_end[] asm("_binary_IBMPlexMono_Regular_ttf_end");
 
 const lv_font_t *font_14, *font_15, *font_17, *font_20, *font_22, *font_26, *font_34, *font_44, *font_80,
-	*font_clock;
+	*font_clock, *font_clock_s;
 const lv_font_t *font_symbols, *font_gear;
 const lv_font_t *font_mono_20, *font_mono_64;
 const lv_font_t *font_huge, *font_60, *font_mono_32, *font_mono_112;
@@ -33,6 +33,7 @@ void fonts_init(void)
 	font_44 = text_font(44);
 	font_80 = text_font(80); /* Spotlight, when a value is too wide for the clock size */
 	font_clock = text_font(130);
+	font_clock_s = text_font(106); /* four tiles in a row: Bento, landscape */
 	font_symbols = lv_tiny_ttf_create_data_ex(dejavu_start, dejavu_end - dejavu_start, 56, LV_FONT_KERNING_NONE, 8);
 	font_gear = lv_tiny_ttf_create_data_ex(dejavu_start, dejavu_end - dejavu_start, 26, LV_FONT_KERNING_NONE, 2);
 }

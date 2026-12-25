@@ -23,6 +23,7 @@
 #define HOMEPI_GLANCES     ":61208/api/4/"       /* + quicklook, containers, network */
 #define HOMEPI_SONGS_DIR   ":8095/"              /* MIDI files for piano practice */
 #define HOMEPI_SONGS       HOMEPI_SONGS_DIR "songs.json"
+#define HOMEPI_PANDORA     ":8100/"              /* what Pandora sends (pandora.c); only the Tab5 may ask */
 #define HOMEPI_TALK_PORT   8099                  /* walkie-talkie relay (talk.c) */
 
 #define REFRESH_SECONDS   30

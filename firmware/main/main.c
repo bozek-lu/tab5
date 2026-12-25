@@ -90,7 +90,7 @@ static void card_start(void)
 
 static TaskHandle_t s_homepi_task;
 
-/* POST /refresh: homepi has a new list of reminders */
+/* POST /refresh: homepi has a new list of reminders, or Pandora sent something */
 void homepi_poke(void)
 {
 	if (s_homepi_task) {
@@ -98,18 +98,21 @@ void homepi_poke(void)
 	}
 }
 
-/* Wait, but read the reminders at once when homepi says they changed (also during practice) */
+/* Wait, but read the reminders and Pandora's messages at once when homepi says they changed (also during practice) */
 static void wait_or_poke(uint32_t ms)
 {
 	TickType_t start = xTaskGetTickCount(), all = pdMS_TO_TICKS(ms), gone;
 	while ((gone = xTaskGetTickCount() - start) < all) {
 		if (ulTaskNotifyTake(pdTRUE, all - gone)) {
-			cJSON *fresh[SRC_COUNT];
-			bool tried[SRC_COUNT];
-			homepi_fetch_one(SRC_REMINDERS, fresh, tried);
-			bsp_display_lock(0);
-			homepi_merge(&s_docs, fresh, tried); /* ui.c looks at them twice a second */
-			bsp_display_unlock();
+			static const homepi_src_t SRC[] = {SRC_REMINDERS, SRC_PANDORA};
+			for (int i = 0; i < 2; i++) {
+				cJSON *fresh[SRC_COUNT];
+				bool tried[SRC_COUNT];
+				homepi_fetch_one(SRC[i], fresh, tried);
+				bsp_display_lock(0);
+				homepi_merge(&s_docs, fresh, tried); /* ui.c looks at them twice a second */
+				bsp_display_unlock();
+			}
 		}
 	}
 }

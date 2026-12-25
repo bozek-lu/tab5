@@ -7,7 +7,7 @@
 #include "lvgl.h"
 
 extern const lv_font_t *font_14, *font_15, *font_17, *font_20, *font_22, *font_26, *font_34, *font_44,
-	*font_80, *font_clock;
+	*font_80, *font_clock, *font_clock_s;
 extern const lv_font_t *font_symbols; /* DejaVu Sans, 56 px: ☀ ☁ ☂ ❄ ⚡ */
 extern const lv_font_t *font_gear;    /* DejaVu Sans, 26 px: ⚙ for Settings */
 extern const lv_font_t *font_mono_20, *font_mono_64; /* IBM Plex Mono (Term view), after fonts_mono_init() */

@@ -14,7 +14,7 @@ static const char *TAG = "homepi";
 
 const char *const HOMEPI_SRC_NAME[SRC_COUNT] = {
 	"status.json", "Glances quicklook", "Glances containers", "finance.json", "lotto.json",
-	"receipts.json", "devices.json", "songs.json", "diet.json", "Open-Meteo forecast", "notifications.json", "year.json", "reminders.json", "Glances network",
+	"receipts.json", "devices.json", "songs.json", "diet.json", "Open-Meteo forecast", "notifications.json", "year.json", "reminders.json", "Pandora's messages", "Glances network",
 };
 
 /* Paths on homepi (its address is private: creds_homepi()); the forecast is built in url_for() */
@@ -32,6 +32,7 @@ static const char *const PATHS[SRC_COUNT] = {
 	HOMEPI_STATUS_PATH "notifications.json",
 	HOMEPI_STATUS_PATH "year.json",
 	HOMEPI_STATUS_PATH "reminders.json",
+	HOMEPI_PANDORA "messages.json",
 	HOMEPI_GLANCES "network",
 };
 
@@ -201,6 +202,22 @@ void homepi_fetch_one(homepi_src_t src, cJSON *fresh[SRC_COUNT], bool tried[SRC_
 		tried[src] = true;
 		clean_tree(fresh[src]);
 	}
+}
+
+uint8_t *homepi_get(const char *path, size_t *size)
+{
+	char url[200];
+	snprintf(url, sizeof url, "http://%s%s", creds_homepi(), path);
+	return (uint8_t *)http_get(url, size);
+}
+
+cJSON *homepi_json(const char *path)
+{
+	char *body = (char *)homepi_get(path, NULL);
+	cJSON *j = body ? cJSON_Parse(body) : NULL;
+	free(body);
+	clean_tree(j);
+	return j;
 }
 
 uint8_t *homepi_song(const char *file, size_t *size)
