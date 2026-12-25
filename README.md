@@ -145,6 +145,11 @@ faster than the real drain; the voltage only gives the starting point, corrects 
 finished charge sets 100%. Time left uses a 7-minute average. Tapping the pill shows the draw measured for
 each screen brightness, with and without the camera (also `status.json` `battery.loads`).
 
+Settings > **Battery charging** chooses between "Keep at 75-80%" (the default, `CHARGE_LIMIT` in `config.h`) and "To
+full". With the limit, charging stops at 80% and starts again only at 75% or below; in between the Tab5 runs from USB.
+A pack held there never gets full, which is what otherwise corrects the count, so while charging is paused the count is
+kept within 3% of what the resting voltage says. `status.json` has `battery.limit` and `battery.paused`.
+
 To last longer Wi-Fi uses maximum power save (wakes every third beacon, so a request can take up to about
 3 s), except while the camera or the walkie-talkie is in use (`power.c`). On battery the backlight also
 goes off after 10 minutes without a touch (`SCREEN_OFF_SECONDS` in `config.h`); tap the screen to bring it back (that tap

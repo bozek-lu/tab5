@@ -14,7 +14,7 @@ typedef enum {
 	BATT_NONE,        /* no battery in the slot */
 	BATT_DISCHARGING,
 	BATT_CHARGING,
-	BATT_FULL,        /* on USB power, battery full (no charge current) */
+	BATT_FULL,        /* on USB power, no charge current: full, or paused by the charge limit */
 } batt_state_t;
 
 typedef struct {
@@ -25,6 +25,8 @@ typedef struct {
 	int minutes;      /* to empty when discharging, to full when charging; -1 when unknown */
 	float mah_left;   /* counted charge left (coulomb counter), -1 when unknown */
 	float ma_long;    /* discharge current averaged over ~7 minutes (positive), for the time left */
+	int limit;        /* charge limit in %, 100 = none */
+	bool paused;      /* charging switched off by the limit */
 } batt_info_t;
 
 /* Average draw measured for one condition (screen brightness, camera on or off) while on battery */
@@ -41,6 +43,10 @@ void battery_start(void);
 batt_info_t battery_info(void);
 /* Short text such as "76% · 3 h 10 min" or "Charging 76% · full in 1 h 5 min" */
 void battery_text(const batt_info_t *b, char *out, size_t size);
+/* Stop charging at this percentage and start again BATT_LIMIT_BAND below it, to spare the pack; 100 = charge
+ * to full. The Tab5 runs from USB meanwhile. */
+#define BATT_LIMIT_BAND 5
+void battery_set_limit(int percent);
 /* The UI says what the screen brightness is, so draws can be told apart */
 void battery_set_brightness(int percent);
 /* Conditions measured so far (copied into out, at most BATT_LOADS); returns how many */

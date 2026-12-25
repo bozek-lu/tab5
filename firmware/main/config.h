@@ -67,6 +67,9 @@
  * The backlight takes about half of the battery: 189 mA at 80%, 98 mA with it off. */
 #define SCREEN_OFF_SECONDS 600
 
+/* Stop charging at this percentage, start again 5 below it; 100 = to full (battery.c). Also a Settings default. */
+#define CHARGE_LIMIT 80
+
 /*
  * Screen rotation for gravity along each accelerometer axis (orient.c). Native panel is portrait;
  * if the picture ends up upside down in some position, swap the pair for that axis.

@@ -379,6 +379,8 @@ static esp_err_t status_json_get(httpd_req_t *req)
 	cJSON_AddNumberToObject(bj, "ma", roundf(b.ma));
 	cJSON_AddNumberToObject(bj, "mah_left", roundf(b.mah_left));
 	cJSON_AddNumberToObject(bj, "ma_7min", roundf(b.ma_long));
+	cJSON_AddNumberToObject(bj, "limit", b.limit);
+	cJSON_AddBoolToObject(bj, "paused", b.paused);
 	cJSON *loads = cJSON_AddArrayToObject(bj, "loads"); /* average draw per condition, measured on battery */
 	batt_load_t ld[BATT_LOADS];
 	for (int i = 0, n = battery_loads(ld); i < n; i++) {

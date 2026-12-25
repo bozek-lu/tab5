@@ -9,6 +9,7 @@
 #include "driver/i2c_master.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "nvs.h"
 #include "esp_timer.h"
@@ -48,7 +49,8 @@ static const char *TAG = "battery";
 
 static i2c_master_dev_handle_t s_ina;
 static i2c_master_dev_handle_t s_exp;
-static batt_info_t s_info = {.state = BATT_UNKNOWN, .percent = -1, .minutes = -1};
+static SemaphoreHandle_t s_exp_lock; /* the piano and battery tasks both change its registers */
+static batt_info_t s_info = {.state = BATT_UNKNOWN, .percent = -1, .minutes = -1, .limit = 100};
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 
 static esp_err_t exp_read(uint8_t reg, uint8_t *v)
@@ -60,11 +62,13 @@ static esp_err_t exp_read(uint8_t reg, uint8_t *v)
 static esp_err_t exp_update(uint8_t reg, uint8_t set, uint8_t clear)
 {
 	uint8_t v;
+	xSemaphoreTake(s_exp_lock, portMAX_DELAY);
 	esp_err_t err = exp_read(reg, &v);
 	if (err == ESP_OK) {
 		uint8_t b[2] = {reg, (uint8_t)((v | set) & ~clear)};
 		err = i2c_master_transmit(s_exp, b, 2, 100);
 	}
+	xSemaphoreGive(s_exp_lock);
 	return err;
 }
 
@@ -152,6 +156,68 @@ static void soc_start(float volts, float ma)
 	}
 	s_saved_pct = -1;
 	soc_save();
+}
+
+/* ---------- charge limit ---------- */
+
+static volatile int s_limit = 100;
+static bool s_paused; /* battery task only */
+
+void battery_set_limit(int percent)
+{
+	s_limit = percent;
+}
+
+/* Off at the limit, on again BATT_LIMIT_BAND below it. In between it stays as it was; after a restart or a
+ * change of the setting that means off, so charging only ever starts at the lower mark. */
+static void charge_control(int percent)
+{
+	static int last_limit = 100;
+	int limit = s_limit;
+	bool pause = s_paused;
+	if (limit >= 100 || percent < 0) {
+		pause = false;
+		limit = 100;
+	} else if (percent >= limit) {
+		pause = true;
+	} else if (percent <= limit - BATT_LIMIT_BAND) {
+		pause = false;
+	} else if (limit != last_limit) {
+		pause = true;
+	}
+	last_limit = limit;
+	if (pause != s_paused) {
+		ESP_LOGI(TAG, "charging %s at %d%% (limit %d%%)", pause ? "paused" : "allowed", percent, limit);
+	}
+	s_paused = pause;
+	/* Compare with the pin itself, so a failed write is tried again */
+	uint8_t out;
+	if (exp_read(EXP_OUT_SET, &out) == ESP_OK && !(out & P_CHG_EN) != pause) {
+		esp_err_t err = exp_update(EXP_OUT_SET, pause ? 0 : P_CHG_EN, pause ? P_CHG_EN : 0);
+		if (err != ESP_OK) {
+			ESP_LOGW(TAG, "charge enable: %s", esp_err_to_name(err));
+		}
+	}
+}
+
+/* With a limit the pack never gets full, which is what otherwise resets the count, and a sensor offset of 2 mA is
+ * 2.4% a day. So while paused on USB power, after half an hour of rest (the voltage is a fair guide then), keep the
+ * count within REST_TOLERANCE of what the voltage says. */
+#define REST_READINGS 900 /* 2 s each */
+#define REST_TOLERANCE 3.0f
+
+static void rest_correct(float ma_avg, float v_avg)
+{
+	static int rest;
+	rest = s_paused && fabsf(ma_avg) < 30 ? rest + 1 : 0;
+	if (rest < REST_READINGS) {
+		return;
+	}
+	rest = REST_READINGS;
+	float off = s_mah / CAPACITY_MAH * 100 - percent_from_volts(v_avg);
+	if (fabsf(off) > REST_TOLERANCE) {
+		s_mah -= (off - copysignf(REST_TOLERANCE, off)) / 100.0f * CAPACITY_MAH * 0.02f;
+	}
 }
 
 /* ---------- what uses the battery: average draw per condition ---------- */
@@ -256,7 +322,7 @@ static void battery_task(void *arg)
 				b.state = BATT_NONE;
 			} else {
 				/* Full: on power, (almost) no charge current, voltage at the top, for a minute */
-				full_for = (ma_avg > -30 && fabsf(ma_avg) < 40 && v_avg > 8.2f) ? full_for + 1 : 0;
+				full_for = (!s_paused && ma_avg > -30 && fabsf(ma_avg) < 40 && v_avg > 8.2f) ? full_for + 1 : 0;
 				if (full_for >= 30) {
 					s_mah = CAPACITY_MAH;
 				}
@@ -266,12 +332,14 @@ static void battery_task(void *arg)
 				if (ma_avg < -30 && from_volts < 15 && pct_count > from_volts + 3) {
 					s_mah -= (pct_count - from_volts) / 100.0f * CAPACITY_MAH * 0.02f;
 				}
+				rest_correct(ma_avg, v_avg);
 				soc_save();
 				b.mah_left = s_mah;
 				b.percent = (int)(s_mah / CAPACITY_MAH * 100 + 0.5f);
 				if (ma_avg > 30) {
 					b.state = BATT_CHARGING;
-					b.minutes = (int)((CAPACITY_MAH - s_mah) / (ma_avg * CHARGE_EFFICIENCY) * 60);
+					float target = b.percent < s_limit ? CAPACITY_MAH * s_limit / 100.0f : CAPACITY_MAH;
+					b.minutes = (int)(fmaxf(0, target - s_mah) / (ma_avg * CHARGE_EFFICIENCY) * 60);
 				} else if (ma_avg < -30) {
 					b.state = BATT_DISCHARGING;
 					float usable = fmaxf(0, s_mah - RESERVE_PCT / 100.0f * CAPACITY_MAH);
@@ -281,6 +349,9 @@ static void battery_task(void *arg)
 					b.state = BATT_FULL;
 				}
 			}
+			charge_control(b.percent);
+			b.limit = s_limit;
+			b.paused = s_paused;
 			portENTER_CRITICAL(&s_lock);
 			s_info = b;
 			portEXIT_CRITICAL(&s_lock);
@@ -294,8 +365,9 @@ static void battery_task(void *arg)
 			}
 			if (log_every-- <= 0) {
 				log_every = 150; /* every 5 minutes */
-				ESP_LOGI(TAG, "%.2f V (avg %.2f), %.0f mA (avg %.0f, 7 min %.0f), charger pin %u, %d%% (%.0f mAh), voltage says %d%%",
-				         volts, v_avg, ma, ma_avg, -ma_long, (unsigned)stat, b.percent, s_mah,
+				ESP_LOGI(TAG, "%.2f V (avg %.2f), %.0f mA (avg %.0f, 7 min %.0f), charger pin %u%s, %d%% (%.0f mAh), voltage says %d%%",
+				         volts, v_avg, ma, ma_avg, -ma_long, (unsigned)stat, s_paused ? " (paused)" : "",
+				         b.percent, s_mah,
 				         percent_from_volts(v_avg - ma_avg / 1000.0f * PACK_OHMS));
 			}
 		}
@@ -310,6 +382,7 @@ void battery_start(void)
 		.device_address = EXP_ADDR,
 		.scl_speed_hz = 400000,
 	};
+	s_exp_lock = xSemaphoreCreateMutex();
 	esp_err_t err = i2c_master_bus_add_device(bsp_i2c_get_handle(), &exp, &s_exp);
 	if (err == ESP_OK) {
 		/* outputs: Wi-Fi power on, charging on, quick charge on (active low) */
@@ -393,6 +466,8 @@ void battery_text(const batt_info_t *b, char *out, size_t size)
 	case BATT_CHARGING:
 		if (b->percent >= 97) {
 			snprintf(out, size, "Charging %d%% · almost full", b->percent);
+		} else if (b->minutes >= 0 && b->percent < b->limit && b->limit < 100) {
+			snprintf(out, size, "Charging %d%% · %d%% in %s", b->percent, b->limit, d);
 		} else {
 			snprintf(out, size, b->minutes >= 0 ? "Charging %d%% · full in %s" : "Charging %d%%", b->percent, d);
 		}

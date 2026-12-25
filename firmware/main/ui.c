@@ -1639,6 +1639,11 @@ static void detail_device(void)
 		snprintf(buf, sizeof buf, "%.0f of 2000 mAh left (counted), %.2f V, %+.0f mA (+ = charging)", bi.mah_left,
 		         bi.volts, bi.ma);
 		d_kv("Battery details", buf);
+		if (bi.limit < 100) {
+			snprintf(buf, sizeof buf, "%s: stops at %d%%, starts again at %d%%", bi.paused ? "paused" : "allowed", bi.limit,
+			         bi.limit - BATT_LIMIT_BAND);
+			d_kv("Charging", buf);
+		}
 		snprintf(buf, sizeof buf, "processor %d MHz, Wi-Fi power save %s", power_cpu_mhz(), power_wifi_ps());
 		d_kv("Power saving", buf);
 		/* What uses it: average draw measured per condition while on battery */
@@ -1733,8 +1738,9 @@ static struct {
 	int16_t rot;                                                /* -1: turn with the Tab5 */
 	uint8_t diet;                                               /* 0: no meals anywhere (added later: */
 	uint8_t big;                                                /* 1: Living room text size */
+	uint8_t charge;                                             /* charge limit in %, 100: to full */
 } s_set = {SETTINGS_VERSION, VIEW_BENTO, THEME_GRAPHITE, BRIGHTNESS_DAY, /* older blobs are a prefix) */
-           BRIGHTNESS_NIGHT, NIGHT_FROM_HOUR, NIGHT_TO_HOUR, SCREEN_OFF_SECONDS / 60, -1, 1, 0};
+           BRIGHTNESS_NIGHT, NIGHT_FROM_HOUR, NIGHT_TO_HOUR, SCREEN_OFF_SECONDS / 60, -1, 1, 0, CHARGE_LIMIT};
 
 static void settings_load(void)
 {
@@ -1781,7 +1787,7 @@ typedef struct {
 	int value;
 } opt_t;
 
-enum { SET_VIEW, SET_SIZE, SET_THEME, SET_DIET, SET_ROT, SET_DAY, SET_NIGHT, SET_FROM, SET_TO, SET_OFF, SET_TALK, SET_N };
+enum { SET_VIEW, SET_SIZE, SET_THEME, SET_DIET, SET_ROT, SET_DAY, SET_NIGHT, SET_FROM, SET_TO, SET_OFF, SET_CHARGE, SET_TALK, SET_N };
 static const opt_t OPT_VIEW[] = {{"Bento", VIEW_BENTO}, {"Term", VIEW_TERM}, {"Words", VIEW_WORDS}};
 static const opt_t OPT_THEME[] = {{"Graphite", THEME_GRAPHITE}, {"Midnight", THEME_MIDNIGHT}, {"Paper", THEME_PAPER}};
 static const opt_t OPT_ROT[] = {{"With the Tab5", -1}, {"Stay as now", 1}};
@@ -1790,6 +1796,7 @@ static const opt_t OPT_NIGHT[] = {{"5%", 5}, {"15%", 15}, {"30%", 30}, {"50%", 5
 static const opt_t OPT_FROM[] = {{"21:00", 21}, {"22:00", 22}, {"23:00", 23}, {"0:00", 0}};
 static const opt_t OPT_TO[] = {{"6:00", 6}, {"7:00", 7}, {"8:00", 8}};
 static const opt_t OPT_OFF[] = {{"2 min", 2}, {"10 min", 10}, {"30 min", 30}, {"Never", 0}};
+static const opt_t OPT_CHARGE[] = {{"Keep at 75-80%", 80}, {"To full", 100}};
 static const opt_t OPT_TALK[] = {{"On", 0}, {"Do not disturb", 1}};
 static const opt_t OPT_DIET[] = {{"Show", 1}, {"Hide", 0}};
 static const opt_t OPT_SIZE[] = {{"Normal", 0}, {"Living room", 1}};
@@ -1809,6 +1816,7 @@ static const struct {
 	[SET_FROM] = {"Night from", OPTS(OPT_FROM)},
 	[SET_TO] = {"Night until", OPTS(OPT_TO)},
 	[SET_OFF] = {"Screen off on battery", OPTS(OPT_OFF)},
+	[SET_CHARGE] = {"Battery charging", OPTS(OPT_CHARGE)},
 	[SET_TALK] = {"Talk", OPTS(OPT_TALK)},
 #undef OPTS
 };
@@ -1826,6 +1834,7 @@ static int setting_value(int id)
 	case SET_FROM: return s_set.from;
 	case SET_TO: return s_set.to;
 	case SET_OFF: return s_set.off_min;
+	case SET_CHARGE: return s_set.charge;
 	case SET_TALK: return talk_info().off ? 1 : 0;
 	default: return -2;
 	}
@@ -1862,6 +1871,10 @@ static void setting_async(void *arg)
 	case SET_FROM: s_set.from = value; break;
 	case SET_TO: s_set.to = value; break;
 	case SET_OFF: s_set.off_min = value; break;
+	case SET_CHARGE:
+		s_set.charge = value;
+		battery_set_limit(value);
+		break;
 	case SET_TALK: talk_set_off(value); break;
 	}
 	settings_save();
@@ -4350,6 +4363,7 @@ void ui_init(lv_display_t *disp, homepi_docs_t *docs)
 
 	stats_start();
 	settings_load();
+	battery_set_limit(s_set.charge);
 	theme_apply(s_set.theme);
 	s_view = (view_t)s_set.view;
 	if (s_set.rot >= 0) { /* "Stay as now" in Settings */
